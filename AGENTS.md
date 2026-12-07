@@ -38,8 +38,8 @@ make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
 ```
 
-Integration tests drop/recreate test tables. Never use the personal-agent database
-or a database containing user data. See [contributing](CONTRIBUTING.md) for setup.
+Database integration tests create a fresh database per test. Use a `/postgres`
+maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
 Ordinary CI needs no model key and must not make paid model calls.
 
