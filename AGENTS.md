@@ -48,6 +48,7 @@ Ordinary CI needs no model key and must not make paid model calls.
 | Area | Read first |
 | --- | --- |
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
+| Verify the installed scenario CLIs | [.cursor/skills/verify-mote/SKILL.md](.cursor/skills/verify-mote/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## Architecture and enforced rules
