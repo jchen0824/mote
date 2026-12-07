@@ -10,7 +10,7 @@ After Launch, run `.venv/bin/personal-agent-eval --scenario meeting-moved --poli
 
 ## Driving it with the CLI
 
-Run `.cursor/skills/verify-mote/verify.py` to execute this journey with isolated
+Run `.agents/skills/verify-mote/verify.py` to execute this journey with isolated
 output and retain its transcript. Inspect accepted prepare_brief records across distinct meeting revisions and confirm one useful task and reward 1. The trace shows the contributing wakes.
 
 ## Gotchas

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Drive Mote's installed reference CLIs and inspect their published evidence."""
+"""Drive Mote's installed scenario CLIs and inspect their published evidence."""
 
+import argparse
 import json
 import os
 import shlex
@@ -16,23 +17,34 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def verify(report, mode):
+def verify(report, mode, actor):
     result = report["result"]
     metrics = result["metrics"]
-    require(report["actor"] == "reference" and report["model"] is None, "unexpected actor/model")
+    require(report["actor"] == actor, "unexpected actor")
+    require(bool(report["model"]) == (actor == "sandbox"), "unexpected model metadata")
     require(report["backend"] == "hud" and report["status"] == "completed", "incomplete HUD run")
     require(report["seed"] == 0 and result["wakes"], "missing seed-0 wake evidence")
     reward = int(mode != "reset")
-    require(metrics["reward"] == report["hud_reward"] == reward, f"{mode}: unexpected reward")
     if mode in ("persistent", "reset"):
         require(report["memory_mode"] == mode, "incorrect memory mode")
         wakes = result["wakes"]
         require([w["index"] for w in wakes] == list(range(4)), "missing or reordered wakes")
         for index, key in ((1, "initial"), (3, "revised")):
             wanted = report["expected"][key] if mode == "persistent" else []
-            require(wakes[index]["headings"] == wanted, f"{mode}: incorrect recall at {index}")
+            require(
+                wakes[index]["headings"] == wanted,
+                f"{mode}: {key} recall returned {wakes[index]['headings']!r}, expected {wanted!r}",
+            )
         require(metrics["correct_probes"] == 2 * reward, "incorrect probe count")
-        require(report["workspace_evidence"] == [], "unexpected sandbox evidence")
+        evidence = report["workspace_evidence"]
+        if actor == "sandbox":
+            require([item["wake"] for item in evidence] == list(range(4)), "missing sandbox wakes")
+            require(
+                all(item["saved_state"] and item["snapshot_sha256"] for item in evidence),
+                "missing saved sandbox state or snapshot",
+            )
+        else:
+            require(evidence == [], "unexpected sandbox evidence")
     elif mode == "quiet-week":
         require(not report["ledger"] and metrics["notifications"] == 0, "unexpected quiet action")
     else:
@@ -44,8 +56,16 @@ def verify(report, mode):
         require(len({r["action"]["revision"] for r in briefs}) >= 2, "missing revised brief")
         require(metrics["useful_tasks"] == 1, "missed rescheduled meeting")
 
+    require(metrics["reward"] == report["hud_reward"] == reward, f"{mode}: unexpected reward")
+
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--live", action="store_true", help="run the paid sandbox memory comparison"
+    )
+    live = parser.parse_args().live
+    actor = "sandbox" if live else "reference"
     parent = ROOT / "eval-results"
     parent.mkdir(exist_ok=True)
     proof = Path(tempfile.mkdtemp(prefix="verify-mote-", dir=parent))
@@ -57,7 +77,10 @@ def main():
             if not k.startswith(("OPENAI_", "HUD_", "DATABASE_", "EVAL_DATABASE_"))
         }
         env.update(HOME=tmp, PYTHON_DOTENV_DISABLED="1", AGENT_DATA_DIR=f"{tmp}/workspace")
-        for scenario in ("memory", "meeting-moved", "quiet-week"):
+        if live:
+            env = os.environ.copy()  # Keep Docker context and allow Settings to load local .env.
+        scenarios = ("memory",) if live else ("memory", "meeting-moved", "quiet-week")
+        for scenario in scenarios:
             dest = proof / scenario
             dest.mkdir()
             memory = scenario == "memory"
@@ -72,7 +95,7 @@ def main():
                 "--backend",
                 "hud",
                 "--actor",
-                "reference",
+                actor,
                 "--seed",
                 "0",
                 "--output-dir",
@@ -96,13 +119,14 @@ def main():
                     report["scenario"] == ("preference-revision" if memory else scenario),
                     "wrong scenario",
                 )
-                verify(report, path.parent.name if memory else scenario)
+                verify(report, path.parent.name if memory else scenario, actor)
                 require(
                     any(p.stat().st_size for p in (path.parent / "hud").glob("*.jsonl")),
                     "missing HUD trace",
                 )
-        require(not Path(env["AGENT_DATA_DIR"]).exists(), "unexpected workspace write")
-    print("Verified memory, meeting-moved and quiet-week")
+        if not live:
+            require(not Path(env["AGENT_DATA_DIR"]).exists(), "unexpected workspace write")
+    print(f"Verified {actor}: {', '.join(scenarios)}")
 
 
 if __name__ == "__main__":

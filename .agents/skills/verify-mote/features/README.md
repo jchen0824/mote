@@ -8,3 +8,5 @@
 
 All three journeys use the installed CLIs with the reference actor. See the
 [parent skill](../SKILL.md) for installation, proof collection, and teardown.
+
+The memory journey also supports the explicit paid `--live` drive.

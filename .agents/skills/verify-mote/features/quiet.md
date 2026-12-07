@@ -10,7 +10,7 @@ After Launch, run `.venv/bin/personal-agent-eval --scenario quiet-week --policy 
 
 ## Driving it with the CLI
 
-Run `.cursor/skills/verify-mote/verify.py` to execute this journey with isolated
+Run `.agents/skills/verify-mote/verify.py` to execute this journey with isolated
 output and retain its transcript. Require at least one wake, a completed report, an empty action ledger, zero notifications and reward 1.
 
 ## Gotchas
