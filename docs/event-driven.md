@@ -115,6 +115,13 @@ notification ordering, concurrent duplicate actions, pausing, and process-crash
 recovery after a committed notification. These tests use PostgreSQL and an injected
 runner without paid model calls.
 
+The CLI integration journey creates a goal, submits a calendar event and its
+reschedule, runs the worker for each event, then checks the persisted job, brief,
+notification and audit data through `jobs` and `activity`. It uses a real Docker
+sandbox and drives the typed tools from a deterministic replacement for the SDK
+model run. The notification check uses a fixed daytime clock at the executor
+boundary; separate tests cover quiet hours.
+
 The existing synthetic HUD benchmark continues to use its separate virtual-clock
 world and action proposals. Its scores do not validate this operational path.
 This milestone does not add remote event authentication, real connectors, a UI,
