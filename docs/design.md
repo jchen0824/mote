@@ -10,8 +10,9 @@ reviewing its sandbox, memory, session, and tool capabilities.
 Implementation choices for this starter are Python 3.12, a CLI, Docker sandboxes,
 and one personal workspace. PostgreSQL stores scheduled jobs and SDK conversations.
 The sandbox state file and local snapshots live in `.agent-data`. A PostgreSQL
-session advisory lock serializes worker access to the shared workspace. A running
-job left behind by an interrupted worker is eligible for recovery by its successor.
+session advisory lock on a connection detached from the pool serializes worker
+access to the shared workspace. Closing that session releases the lock, including
+when the worker is cancelled. A running job left behind by an interrupted worker is eligible for recovery by its successor.
 
 The initial workload prepares private drafts and files. The Docker sandbox has
 networking disabled. Model calls happen in the host SDK process. Connector credentials,
