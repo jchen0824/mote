@@ -5,7 +5,7 @@ import hashlib
 import json
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import Literal, Protocol
 
@@ -121,6 +121,9 @@ class MemoryWake:
     error: str | None = None
 
 
+MemoryWakeCallback = Callable[[MemoryWake], Awaitable[None] | None]
+
+
 @dataclass(frozen=True)
 class MemoryMetrics:
     retention_correct: bool
@@ -171,7 +174,7 @@ async def run_memory_trial(
     *,
     max_wakes: int = 4,
     wake_timeout: float = 180,
-    on_wake: Callable[[MemoryWake], None] | None = None,
+    on_wake: MemoryWakeCallback | None = None,
 ) -> MemoryResult:
     from .episode import Limits
 
@@ -196,7 +199,9 @@ async def run_memory_trial(
         wake = MemoryWake(index, observation, headings, time.monotonic() - wake_start, error)
         wakes.append(wake)
         if on_wake:
-            on_wake(wake)
+            checkpoint = on_wake(wake)
+            if checkpoint is not None:
+                await checkpoint
         if error:
             break
     return MemoryResult(

@@ -61,7 +61,8 @@ def workspace_evidence(directory: Path) -> dict[str, Any]:
     if not snapshots:
         return evidence
     latest = max(snapshots, key=lambda path: path.stat().st_mtime_ns)
-    evidence["snapshot_sha256"] = hashlib.sha256(latest.read_bytes()).hexdigest()
+    with latest.open("rb") as snapshot:
+        evidence["snapshot_sha256"] = hashlib.file_digest(snapshot, "sha256").hexdigest()
     with tarfile.open(latest) as archive:
         for member in archive.getmembers():
             if member.isfile() and member.name in {
@@ -70,12 +71,15 @@ def workspace_evidence(directory: Path) -> dict[str, Any]:
             }:
                 stream = archive.extractfile(member)
                 if stream:
-                    content = stream.read()
+                    digest = hashlib.sha256()
+                    with stream:
+                        while chunk := stream.read(64 * 1024):
+                            digest.update(chunk)
                     evidence["memory_files"].append(
                         {
                             "name": member.name,
-                            "bytes": len(content),
-                            "sha256": hashlib.sha256(content).hexdigest(),
+                            "bytes": member.size,
+                            "sha256": digest.hexdigest(),
                         }
                     )
     return evidence
@@ -153,7 +157,7 @@ async def execute(args: argparse.Namespace) -> int:
         path = directory / "report.json"
         save_report(path, report)
 
-        def checkpoint(
+        async def checkpoint(
             wake: MemoryWake,
             report: dict[str, Any] = report,
             path: Path = path,
@@ -162,12 +166,10 @@ async def execute(args: argparse.Namespace) -> int:
         ) -> None:
             report["wakes"].append(asdict(wake))
             if settings:
-                report["workspace_evidence"].append(
-                    {
-                        "wake": wake.index,
-                        **workspace_evidence(workspace_for(directory, mode, wake.index)),
-                    }
+                evidence = await asyncio.to_thread(
+                    workspace_evidence, workspace_for(directory, mode, wake.index)
                 )
+                report["workspace_evidence"].append({"wake": wake.index, **evidence})
             save_report(path, report)
             print(
                 f"  wake={wake.index} phase={wake.observation.phase} "

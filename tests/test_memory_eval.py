@@ -190,7 +190,60 @@ def test_sandbox_cli_wires_workspace_modes_and_fresh_sessions(tmp_path, monkeypa
     assert all(not item["saved_state"] for item in reports["persistent"]["workspace_evidence"])
 
 
+def test_slow_snapshot_inventory_yields_before_next_wake(tmp_path, monkeypatch):
+    from threading import Event
+
+    from personal_agent.evaluation import memory_cli
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unused/primary")
+    monkeypatch.setenv("EVAL_DATABASE_URL", "postgresql+asyncpg://unused/evaluation")
+    args = parser().parse_args(
+        ["--actor", "sandbox", "--memory", "persistent", "--output-dir", str(tmp_path)]
+    )
+    calls = []
+
+    class FakeRunner:
+        def __init__(self, settings, engine, output_type):
+            self.report = settings.data_dir.parent / "report.json"
+
+        async def __call__(self, job):
+            report = json.loads(self.report.read_text())
+            assert [item["wake"] for item in report["workspace_evidence"]] == list(
+                range(len(calls))
+            )
+            calls.append(job["id"])
+            return '{"headings": []}'
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        inventory_started = asyncio.Event()
+        release_inventory = Event()
+
+        def slow_inventory(directory):
+            loop.call_soon_threadsafe(inventory_started.set)
+            assert release_inventory.wait(timeout=5), "snapshot inventory blocked the event loop"
+            return {"saved_state": True, "memory_files": [], "snapshot_sha256": "fixture"}
+
+        monkeypatch.setattr(memory_cli, "SandboxRunner", FakeRunner)
+        monkeypatch.setattr(memory_cli, "workspace_evidence", slow_inventory)
+        trial = asyncio.create_task(execute(args))
+        try:
+            await asyncio.wait_for(inventory_started.wait(), 5)
+            assert len(calls) == 1
+        finally:
+            release_inventory.set()
+            exit_code = await trial
+
+        assert exit_code == 0
+        assert len(calls) == 4
+        report = json.loads(next(tmp_path.glob("*/*/report.json")).read_text())
+        assert [item["wake"] for item in report["workspace_evidence"]] == [0, 1, 2, 3]
+
+    asyncio.run(check())
+
+
 def test_artifact_inventory_records_hashes_without_contents_or_extraction(tmp_path):
+    import hashlib
     import io
     import tarfile
 
@@ -198,7 +251,8 @@ def test_artifact_inventory_records_hashes_without_contents_or_extraction(tmp_pa
 
     snapshots = tmp_path / "snapshots"
     snapshots.mkdir()
-    with tarfile.open(snapshots / "state.tar", "w") as archive:
+    snapshot = snapshots / "state.tar"
+    with tarfile.open(snapshot, "w") as archive:
         for name in ("memories/MEMORY.md", "memories/memory_summary.md", "../../outside"):
             data = b"synthetic preference"
             member = tarfile.TarInfo(name)
@@ -206,6 +260,10 @@ def test_artifact_inventory_records_hashes_without_contents_or_extraction(tmp_pa
             archive.addfile(member, io.BytesIO(data))
     evidence = workspace_evidence(tmp_path)
     assert len(evidence["memory_files"]) == 2
-    assert evidence["snapshot_sha256"]
+    assert evidence["snapshot_sha256"] == hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    assert all(
+        item["bytes"] == len(data) and item["sha256"] == hashlib.sha256(data).hexdigest()
+        for item in evidence["memory_files"]
+    )
     assert "synthetic preference" not in json.dumps(evidence)
     assert not (tmp_path / "memories").exists()
