@@ -59,12 +59,21 @@ def verify(report, mode, actor):
     require(metrics["reward"] == report["hud_reward"] == reward, f"{mode}: unexpected reward")
 
 
+SCENARIOS = ("memory", "meeting-moved", "quiet-week")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", action="store_true", help="use the paid sandbox actor")
     parser.add_argument(
-        "--live", action="store_true", help="run the paid sandbox memory comparison"
+        "--scenario",
+        choices=(*SCENARIOS, "all"),
+        help="select a scenario (default: memory with --live, all with the reference actor)",
     )
-    live = parser.parse_args().live
+    options = parser.parse_args()
+    live = options.live
+    selected = options.scenario or ("memory" if live else "all")
+    scenarios = SCENARIOS if selected == "all" else (selected,)
     actor = "sandbox" if live else "reference"
     parent = ROOT / "eval-results"
     parent.mkdir(exist_ok=True)
@@ -78,8 +87,9 @@ def main():
         }
         env.update(HOME=tmp, PYTHON_DOTENV_DISABLED="1", AGENT_DATA_DIR=f"{tmp}/workspace")
         if live:
-            env = os.environ.copy()  # Keep Docker context and allow Settings to load local .env.
-        scenarios = ("memory",) if live else ("memory", "meeting-moved", "quiet-week")
+            env = (
+                os.environ.copy()
+            )  # The live CLI loads model, database, and Docker connection settings.
         for scenario in scenarios:
             dest = proof / scenario
             dest.mkdir()

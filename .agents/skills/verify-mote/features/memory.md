@@ -17,4 +17,4 @@ output and retain its transcript. Read wakes 1 and 3 in each report. Both must r
 
 A zero CLI exit only proves completion. A reset reward of zero is expected. Real model recall requires the separate sandbox actor.
 
-For the model-backed path, follow **Live memory validation** in the [skill](../SKILL.md) and run the helper with `--live`. Check both reports and their per-wake snapshot evidence.
+For the model-backed path, follow **Live scenario validation** in the [skill](../SKILL.md) and run the helper with `--live`. Check both reports and their per-wake snapshot evidence.

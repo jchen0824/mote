@@ -16,3 +16,5 @@ output and retain its transcript. Inspect accepted prepare_brief records across 
 ## Gotchas
 
 The ledger is synthetic. An accepted simulated action does not deliver an external notification.
+
+For a paid sandbox run, use `.agents/skills/verify-mote/verify.py --live --scenario meeting-moved` with the [live setup](../SKILL.md).

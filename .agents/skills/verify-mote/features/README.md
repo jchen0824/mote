@@ -9,4 +9,4 @@
 All three journeys use the installed CLIs with the reference actor. See the
 [parent skill](../SKILL.md) for installation, proof collection, and teardown.
 
-The memory journey also supports the explicit paid `--live` drive.
+Each journey supports a paid sandbox drive with `--live --scenario NAME`.

@@ -16,3 +16,5 @@ output and retain its transcript. Require at least one wake, a completed report,
 ## Gotchas
 
 Missing output or an early exit can also look quiet. Require the completed report and trace.
+
+For a paid sandbox run, use `.agents/skills/verify-mote/verify.py --live --scenario quiet-week` with the [live setup](../SKILL.md).
