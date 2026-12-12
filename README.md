@@ -99,12 +99,13 @@ The reference actor validates the fixture; its scores are not model performance.
 ```sh
 make check
 make check-hud
-# Real PostgreSQL and Docker, against a dedicated disposable database:
-TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/test_agents make check-integration
+# Real PostgreSQL and Docker, against an isolated test instance:
+TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/postgres make check-integration
 ```
 
-Integration tests create and drop `agent_jobs` and use the SDK session tables in the test database. They exercise
-worker persistence with a deterministic runner and require no API key.
+Each database-backed integration test creates and drops its own database. The
+test role needs `CREATEDB`. Worker persistence tests use a deterministic runner
+and require no API key.
 Both gates reject skipped tests. The quality gate also runs Ruff formatting and
 linting, mypy, repository conventions, and a package build. CI invokes these same
 commands; [GitHub branch rules](CONTRIBUTING.md#making-ci-a-merge-gate) still need

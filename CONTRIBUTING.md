@@ -18,20 +18,22 @@ existing command compatibility.
 Install Python 3.12+, uv, and Docker. Run `uv sync --locked` and `make check`.
 This gate needs no `.env`, API key, PostgreSQL service, or HUD account.
 
-For integration tests, start an isolated test database and pull the sandbox image:
+For integration tests, start an isolated PostgreSQL instance and pull the sandbox image:
 
 ```sh
 docker run --detach --rm --name personal-agent-tests \
   -e POSTGRES_USER=personal_agent -e POSTGRES_PASSWORD=testonly \
-  -e POSTGRES_DB=personal_agent_test -p 127.0.0.1:55433:5432 postgres:17
-docker exec personal-agent-tests pg_isready -U personal_agent -d personal_agent_test
+  -p 127.0.0.1:55433:5432 postgres:17
+docker exec personal-agent-tests pg_isready -U personal_agent -d postgres
 # Wait for pg_isready to report accepting connections before proceeding.
 docker pull python:3.12-slim
-TEST_DATABASE_URL=postgresql+asyncpg://personal_agent:testonly@localhost:55433/personal_agent_test make check-integration
+TEST_DATABASE_URL=postgresql+asyncpg://personal_agent:testonly@localhost:55433/postgres make check-integration
 docker stop personal-agent-tests
 ```
 
-Tests create and drop tables. Use only a disposable database. The integration gate
+Point `TEST_DATABASE_URL` at the `postgres` maintenance database on the test
+instance. The role needs `CREATEDB`. Each database-backed test creates a new
+`mote_test_*` database and drops only the database it created. The integration gate
 fails when tests skip. Ordinary CI runs deterministic tests with synthetic data;
 model-based experiments need a separately configured model and budget.
 
