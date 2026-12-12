@@ -1,4 +1,4 @@
-.PHONY: check check-integration check-hud format
+.PHONY: check check-integration check-hud format docs-architecture
 
 check:
 	uv run --locked ruff check .
@@ -19,3 +19,7 @@ check-hud:
 format:
 	uv run --locked ruff check --fix .
 	uv run --locked ruff format .
+
+docs-architecture:
+	@test -n "$$TEST_DATABASE_URL" || (echo 'Set TEST_DATABASE_URL to a PostgreSQL /postgres maintenance URL'; exit 1)
+	uv run --locked pytest tests/test_architecture_docs.py --fail-on-skip --update-architecture

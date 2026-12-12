@@ -11,6 +11,7 @@ from personal_agent import control, store
 
 
 def pytest_addoption(parser):
+    parser.addoption("--update-architecture", action="store_true", help="Rewrite Mermaid diagrams")
     parser.addoption("--fail-on-skip", action="store_true", help="Reject skipped tests in CI gates")
 
 
