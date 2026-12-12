@@ -121,6 +121,34 @@ and inspect both commands. The [HUD meeting experiment](../evaluation.md) instea
 drives a synthetic calendar and grades proposed actions in a simulated ledger.
 It bypasses the job queue.
 
+## What if you cancel a trip while the agent is working?
+
+Suppose you ask Mote to propose a flight from Singapore to Tokyo and ask
+before booking. The agent saves the itinerary. Then you cancel the trip and
+run `personal-agent pause-goal` before the agent requests approval.
+
+<!-- generated: tokyo-cancelled -->
+```mermaid
+sequenceDiagram
+    participant Operator
+    participant Control
+    participant Agent as Simulated agent
+    Note over Control,Agent: Tokyo flight proposal enqueued
+    Agent->>Control: save_brief (flight itinerary)
+    Control-->>Agent: accepted
+    Operator->>Control: pause-goal (trip cancelled)
+    Agent->>Control: notify (request booking approval)
+    Control-->>Agent: denied_paused
+```
+<!-- end: tokyo-cancelled -->
+
+The meeting example changed the revision. Here the revision stays the same,
+but the goal is no longer active. The worker can finish, and the saved itinerary
+remains in the history. PostgreSQL records the denied attempt without creating
+a notification. The same test with the goal active creates one local approval
+request. Mote has no airline connector or purchase tool. This test stops at
+the local notification record.
+
 ## What survives a restart?
 
 - **PostgreSQL** holds the [job queue](../../src/personal_agent/store.py), event
@@ -142,8 +170,8 @@ permission). Run `make docs-architecture` and review the Markdown diff.
 The [diagram tests](../../tests/test_architecture_docs.py) write only the marked
 blocks. No model credentials are needed.
 
-CI compares the system diagram during `make check` and the recorded sequence
+CI compares the system diagram during `make check` and the recorded sequences
 during `make check-integration`. Module references do not establish call order.
-The trace covers this specific interleaving. Review the prose and other
+Each trace covers one ordering of events. Review the prose and other
 rescheduling outcomes when changing ownership or timing.
 See the [design notes](../design.md) for the original choices and limitations.

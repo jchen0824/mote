@@ -141,3 +141,70 @@ def test_stale_write_diagram(request, database):
 
     asyncio.run(scenario())
     diagram(request, "stale-write", trace)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("cancelled", [False, True], ids=["active", "cancelled"])
+def test_tokyo_flight_approval(request, database, cancelled):
+    """Pause a running travel goal between itinerary preparation and the approval prompt."""
+    trace = [
+        "sequenceDiagram",
+        "    participant Operator",
+        "    participant Control",
+        "    participant Agent as Simulated agent",
+    ]
+    now = datetime(2030, 1, 2, 1, tzinfo=UTC)
+    itinerary = "Route\nSingapore to Tokyo"
+    prompt = "Approve booking the proposed flight to Tokyo?"
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            goal = await control.create_goal(
+                engine, "tokyo", "Propose a flight and ask before booking", ["Route"], True
+            )
+            event = control.EventInput(
+                key="trip",
+                source="calendar",
+                resource_id="tokyo",
+                revision=1,
+                starts_at=datetime(2030, 1, 3, 1, tzinfo=UTC),
+            )
+            trip = await control.ingest(engine, goal, event)
+            trace.append(f"    Note over Control,Agent: Tokyo flight proposal {trip['decision']}")
+
+            async def runner(job):
+                job_id = job["id"]
+                assert job_id == trip["job_id"]
+                saved = await control.execute_action(
+                    engine, job_id, "save_brief", itinerary, now=now
+                )
+                assert saved["outcome"] == "accepted"
+                trace.append("    Agent->>Control: save_brief (flight itinerary)")
+                trace.append(f"    Control-->>Agent: {saved['outcome']}")
+                if cancelled:
+                    await control.pause_goal(engine, goal)
+                    trace.append("    Operator->>Control: pause-goal (trip cancelled)")
+                result = await control.execute_action(engine, job_id, "notify", prompt, now=now)
+                trace.append("    Agent->>Control: notify (request booking approval)")
+                trace.append(f"    Control-->>Agent: {result['outcome']}")
+                assert result["outcome"] == ("denied_paused" if cancelled else "accepted")
+                return "done"
+
+            assert await worker.run_once(engine, runner)
+            state = await control.inspect_state(engine)
+            effects = state[control.effects.name]
+            assert [e["text"] for e in effects if e["kind"] == "save_brief"] == [itinerary]
+            assert [e["text"] for e in effects if e["kind"] == "notify"] == (
+                [] if cancelled else [prompt]
+            )
+            [attempt] = [a for a in state[control.attempts.name] if a["kind"] == "notify"]
+            assert attempt["job_id"] == trip["job_id"]
+            assert attempt["outcome"] == ("denied_paused" if cancelled else "accepted")
+            assert (attempt["effect_id"] is None) == cancelled
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    if cancelled:
+        diagram(request, "tokyo-cancelled", trace)
