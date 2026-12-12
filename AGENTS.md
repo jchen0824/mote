@@ -38,8 +38,8 @@ make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
 ```
 
-Integration tests drop/recreate test tables. Never use the personal-agent database
-or a database containing user data. See [contributing](CONTRIBUTING.md) for setup.
+Database integration tests create a fresh database per test. Use a `/postgres`
+maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
 Ordinary CI needs no model key and must not make paid model calls.
 
@@ -48,6 +48,7 @@ Ordinary CI needs no model key and must not make paid model calls.
 | Area | Read first |
 | --- | --- |
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
+| Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## Architecture and enforced rules

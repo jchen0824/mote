@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -14,6 +14,7 @@ from .memory import (
     MemoryResult,
     MemoryScenario,
     MemoryWake,
+    MemoryWakeCallback,
     grade_memory,
     run_memory_trial,
 )
@@ -84,7 +85,7 @@ async def run_memory_with_hud(
     *,
     max_wakes: int = 4,
     wake_timeout: float = 180,
-    on_wake: Callable[[MemoryWake], None] | None = None,
+    on_wake: MemoryWakeCallback | None = None,
 ) -> tuple[MemoryResult, float]:
     await configure_local_hud(trace_dir)
     from hud import Environment, LocalRuntime, Run
@@ -106,10 +107,9 @@ async def run_memory_with_hud(
 
     class MemoryHarness(Agent[AgentConfig]):
         async def __call__(self, run: Run) -> None:
-            def record(wake: MemoryWake) -> None:
+            def record(wake: MemoryWake) -> Awaitable[None] | None:
                 run.record(Step(source="system", extra={"memory_wake": asdict(wake)}))
-                if on_wake:
-                    on_wake(wake)
+                return on_wake(wake) if on_wake else None
 
             result = await run_memory_trial(
                 definition,
