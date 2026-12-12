@@ -66,16 +66,27 @@ publish a release as part of ordinary feature work.
 
 ## Making CI a merge gate
 
-The repository includes workflows named `quality`, `integration`, `hud`, and
-`conventional-commits`. After publishing to GitHub and verifying their first runs,
-configure a ruleset for `main` that requires these checks, pull requests, and an
-up-to-date branch; block force pushes and deletion and control bypass permissions.
-Squash merging keeps the validated PR title as the commit subject.
+The [main CI ruleset](.github/rulesets/main-ci.json) requires a pull request and
+an up-to-date branch with passing quality, integration, HUD and commit checks.
+The check contexts are bound to the GitHub Actions app. The ruleset permits a
+solo maintainer to merge a passing PR without an additional human approval.
+The existing `protect_main` ruleset separately prevents force pushes and deletion.
 
-Workflow files do not create branch protection, and the presence of this document
-does not prove remote enforcement.
-Changes to CI, policy, and graders deserve explicit review: ordinary PR checks run
-the candidate code and are not tamper-proof against someone authorized to edit them.
+After merge, a repository administrator can import the JSON under **Settings →
+Rules → Rulesets → New ruleset → Import a ruleset**. If `mote-main-ci` already
+exists, edit it in place. Merging this file alone does not activate GitHub rules.
+Before activation, verify all four jobs have reported on a PR. To inspect the
+effective rules after activation, run:
+
+```sh
+gh api repos/jchen0824/mote/rules/branches/main \
+  --jq '.[] | {type, parameters, ruleset_source}'
+```
+
+Confirm the pull request rule and all four required contexts above, strict
+status checks, and the existing deletion and non-fast-forward rules. On a
+disposable PR with a deliberately failing check, verify GitHub blocks merging
+under an ordinary contributor account, then close the PR without merging.
 
 ## Research contributions
 
