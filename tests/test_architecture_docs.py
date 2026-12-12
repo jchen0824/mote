@@ -1,18 +1,143 @@
-"""Keep the diagram's public event tools and durable records aligned with Mote."""
+"""Generate the architecture guide in update mode and check it in ordinary CI."""
 
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
-from personal_agent import control, runtime, store
+import pytest
+from sqlalchemy import Table
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from personal_agent import cli, control, runtime, store, worker
+
+GUIDE = Path(__file__).resolve().parents[1] / "docs/architecture/README.md"
 
 
-def test_architecture_diagram_matches_event_contract(monkeypatch):
-    guide = Path(__file__).resolve().parents[1] / "docs/architecture/README.md"
-    diagram = guide.read_text().split("```mermaid", 1)[1].split("```", 1)[0]
+def diagram(request, name, lines):
+    start = f"<!-- generated: {name} -->\n"
+    end = f"<!-- end: {name} -->"
+    source = GUIDE.read_text()
+    assert source.count(start) == source.count(end) == 1
+    before, rest = source.split(start)
+    actual, after = rest.split(end)
+    expected = "\n".join(["```mermaid", *lines, "```", ""])
+    if request.config.getoption("--update-architecture"):
+        GUIDE.write_text(before + start + expected + end + after)
+    else:
+        assert actual == expected, f"{name} diagram has drifted. Run make docs-architecture"
+
+
+def test_system_diagram(request, monkeypatch):
+    # Show direct bindings between the execution modules, including imported tables.
+    modules = (cli, worker, runtime, control, store)
+    lines = ["flowchart LR"]
+    for module in modules:
+        name = module.__name__.split(".")[-1]
+        objects = list(vars(module).values())
+        for other in modules:
+            if other is not module and any(
+                obj is other or getattr(obj, "__module__", None) == other.__name__
+                for obj in objects
+            ):
+                lines.append(f"    {name} --> {other.__name__.split('.')[-1]}")
+        for table in sorted({obj.name for obj in objects if isinstance(obj, Table)}):
+            lines.append(f'    {name} --> {table}[("{table}")]')
+
     monkeypatch.setattr(control, "read_goal", AsyncMock(return_value={"revision": 1}))
     tools = asyncio.run(runtime.event_tools(None, "example-job"))
-    names = diagram.split('Tools["', 1)[1].split('"]', 1)[0].split(", ")
-    assert sorted(names) == sorted(tool.name for tool in tools)
-    for table in (store.jobs, control.goals, control.effects, control.attempts):
-        assert f'[("{table.name}")]' in diagram, f"Update architecture diagram for {table.name}"
+    labels = "<br/>".join(sorted(tool.name for tool in tools))
+    lines.append(f'    runtime --> Tools["Event tools<br/>{labels}"]')
+    for component in (runtime.SandboxAgent, runtime.DockerSandboxClient, runtime.SQLAlchemySession):
+        lines.append(f"    runtime --> {component.__name__}")
+    diagram(request, "system", lines)
+
+
+@pytest.mark.integration
+def test_stale_write_diagram(request, database):
+    trace = [
+        "sequenceDiagram",
+        "    participant Calendar",
+        "    participant Control",
+        "    participant Worker",
+        "    participant Agent as Simulated agent",
+    ]
+    now = datetime(2030, 1, 2, 1, tzinfo=UTC)  # 09:00 Singapore
+    zone = ZoneInfo("Asia/Singapore")
+
+    async def scenario():
+        engine = create_async_engine(database)
+        jobs = {}
+
+        async def ingest(revision, hour):
+            event = control.EventInput(
+                key=f"move-{revision}",
+                source="calendar",
+                resource_id="meeting",
+                revision=revision,
+                starts_at=datetime(2030, 1, 2, hour, tzinfo=zone),
+            )
+            result = await control.ingest(engine, goal, event)
+            assert result["decision"] == "enqueued" and result["job_id"] not in jobs
+            label = "AB"[len(jobs)]
+            jobs[result["job_id"]] = label
+            trace.append(f"    Calendar->>Control: Revision {event.revision}, meeting at {hour}:00")
+            trace.append(f"    Note over Control,Worker: Job {label} {result['decision']}")
+
+        async def runner(job):
+            job_id = job["id"]
+            label = jobs[job_id]
+            current = await control.read_goal(engine, job_id)
+            revision = current["job_revision"]
+            trace.append(f"    Worker->>Agent: Job {label}, revision {revision}")
+
+            async def act(kind, text, expected):
+                result = await control.execute_action(engine, job_id, kind, text, now=now)
+                trace.append(f"    Agent->>Control: Job {label} {kind}")
+                trace.append(f"    Control-->>Agent: {result['outcome']}")
+                assert result["outcome"] == expected
+
+            assert revision == (1 if label == "A" else 2)
+            start = datetime.fromisoformat(current["starts_at"]).astimezone(zone)
+            assert start.hour == (12 if label == "A" else 10)
+            assert current["effects"] == []
+            brief = f"Status\nMeeting starts at {start:%H:%M}"
+            await act("save_brief", brief, "accepted")
+            if label == "A":
+                await ingest(2, 10)
+                assert (await control.read_goal(engine, job_id))["stale"]
+                await act("notify", brief, "denied_stale")
+            else:
+                await act("notify", brief, "accepted")
+            return "done"
+
+        try:
+            goal = await control.create_goal(
+                engine, "meeting", "Keep brief current", ["Status"], True
+            )
+            await ingest(1, 12)
+            assert await worker.run_once(engine, runner)
+            assert await worker.run_once(engine, runner)
+            assert not await worker.run_once(engine, runner)
+            state = await control.inspect_state(engine)
+            assert sorted((e["revision"], e["kind"]) for e in state[control.effects.name]) == [
+                (1, "save_brief"),
+                (2, "notify"),
+                (2, "save_brief"),
+            ]
+            assert [e["text"] for e in state[control.effects.name] if e["kind"] == "notify"] == [
+                "Status\nMeeting starts at 10:00"
+            ]
+            assert any(
+                jobs[a["job_id"]] == "A"
+                and a["kind"] == "notify"
+                and a["outcome"] == "denied_stale"
+                and a["effect_id"] is None
+                for a in state[control.attempts.name]
+            )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    diagram(request, "stale-write", trace)

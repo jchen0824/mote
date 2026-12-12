@@ -15,5 +15,6 @@ What remains unverified? Explain intentional changes to gates, graders, or permi
 
 ## Architecture
 
-If job ownership, persistence, tools or retries changed, which diagram arrows
-or reschedule outcomes changed in `docs/architecture/README.md`?
+If job ownership, persistence, tools or retries changed, run `make docs-architecture`
+with test PostgreSQL. Which reschedule outcomes or explanations in
+`docs/architecture/README.md` need updating?

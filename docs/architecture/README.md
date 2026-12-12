@@ -11,28 +11,33 @@ what can it remember from the first run?
 
 ## From a calendar change to a saved brief
 
-```mermaid
-flowchart TD
-    CLI["Local CLI: goal + event"] --> Control["Host: validate calendar revision"]
-    Control -->|enqueue or update| Jobs[("agent_jobs")]
-    Direct["Local CLI: enqueue"] --> Jobs
-    Jobs -->|claim due job| Worker["Worker: personal-agent work"]
-    Worker -->|job ID and prompt| Runner["Host: SandboxRunner"]
-    Worker -->|status and result| Jobs
-    Runner <-->|model requests and tool calls| API["OpenAI API"]
-    Runner <-->|one conversation per job| Session[("PostgreSQL: SDK history")]
-    Runner <-->|files, shell and memory| Workspace["Docker: personal workspace"]
-    Workspace <-->|save and restore| Snapshots["Local workspace snapshots"]
-    Runner -->|event jobs| Tools["read_goal, save_brief, notify"]
-    Tools --> Executor["Host: check job, revision and grants"]
-    Executor -->|read current goal| Goals[("agent_goals")]
-    Control -->|update| Goals
-    Executor -->|accepted changes| Effects[("agent_effects")]
-    Executor -->|record attempts| Audit[("agent_action_attempts")]
-```
+The arrows show which modules import or expose other components. The CLI passes
+the sandbox runner to the worker, so the worker can run a job without importing
+the SDK itself. The cylinders list PostgreSQL tables visible in each module.
+The shared `agent_jobs` table connects event ingestion and worker polling.
 
-The database symbols represent records in the same PostgreSQL database. The
-arrows trace the flow of work and data. The worker polls PostgreSQL for due jobs.
+<!-- generated: system -->
+```mermaid
+flowchart LR
+    cli --> worker
+    cli --> runtime
+    cli --> control
+    cli --> store
+    worker --> agent_jobs[("agent_jobs")]
+    runtime --> control
+    control --> agent_action_attempts[("agent_action_attempts")]
+    control --> agent_effects[("agent_effects")]
+    control --> agent_event_jobs[("agent_event_jobs")]
+    control --> agent_events[("agent_events")]
+    control --> agent_goals[("agent_goals")]
+    control --> agent_jobs[("agent_jobs")]
+    store --> agent_jobs[("agent_jobs")]
+    runtime --> Tools["Event tools<br/>notify<br/>read_goal<br/>save_brief"]
+    runtime --> SandboxAgent
+    runtime --> DockerSandboxClient
+    runtime --> SQLAlchemySession
+```
+<!-- end: system -->
 
 1. **Set a standing goal.** The operator runs `personal-agent goal` for a calendar
    resource, specifies the brief headings and grants permission to notify. In
@@ -74,6 +79,43 @@ it recall preferences. The database determines which revision it may act on.
 | A has completed | B can save a new brief. The activity history retains A's effects. |
 | The identical event is replayed | The original decision and job ID are returned. |
 
+### When the meeting moves between saving and notifying
+
+At 9 AM in Singapore, job A saves a brief for noon. Before it can notify you,
+the meeting moves to 10 AM. The worker is still busy with A, but the control
+plane can already accept the new revision. It checks each write against the
+locked goal row, so A cannot announce the old time.
+
+<!-- generated: stale-write -->
+```mermaid
+sequenceDiagram
+    participant Calendar
+    participant Control
+    participant Worker
+    participant Agent as Simulated agent
+    Calendar->>Control: Revision 1, meeting at 12:00
+    Note over Control,Worker: Job A enqueued
+    Worker->>Agent: Job A, revision 1
+    Agent->>Control: Job A save_brief
+    Control-->>Agent: accepted
+    Calendar->>Control: Revision 2, meeting at 10:00
+    Note over Control,Worker: Job B enqueued
+    Agent->>Control: Job A notify
+    Control-->>Agent: denied_stale
+    Worker->>Agent: Job B, revision 2
+    Agent->>Control: Job B save_brief
+    Control-->>Agent: accepted
+    Agent->>Control: Job B notify
+    Control-->>Agent: accepted
+```
+<!-- end: stale-write -->
+
+The first brief stays in the history. Job B sees only revision 2 effects, so
+it must save its own brief before notifying. The integration test runs the real
+worker and control plane against PostgreSQL with a simulated agent. It checks
+that the rejected attempt is audited and only B creates a notification record.
+A change after a notification has committed cannot retract it.
+
 Follow the [calendar walkthrough](../event-driven.md#try-it) to run this example
 and inspect both commands. The [HUD meeting experiment](../evaluation.md) instead
 drives a synthetic calendar and grades proposed actions in a simulated ledger.
@@ -92,9 +134,16 @@ It bypasses the job queue.
   is at least once. A lost database connection can release the lock while sandbox
   work continues, so deploy one worker per personal workspace.
 
-## Keeping the diagram current
+## Regenerating the diagrams
 
-`make check` checks the local links and compares the diagram's event tools and
-named tables with the runtime. When changing ownership, retries, or storage,
-walk through both revisions above and update the affected arrows and outcomes.
-The [design notes](../design.md) cover the original choices and limitations.
+Set up [test PostgreSQL](../../CONTRIBUTING.md) and export its
+`TEST_DATABASE_URL` (the `/postgres` maintenance URL with database creation
+permission). Run `make docs-architecture` and review the Markdown diff.
+The [diagram tests](../../tests/test_architecture_docs.py) write only the marked
+blocks. No model credentials are needed.
+
+CI compares the system diagram during `make check` and the recorded sequence
+during `make check-integration`. Module references do not establish call order.
+The trace covers this specific interleaving. Review the prose and other
+rescheduling outcomes when changing ownership or timing.
+See the [design notes](../design.md) for the original choices and limitations.
