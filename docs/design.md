@@ -1,5 +1,7 @@
 # Personal agent foundation
 
+See [the architecture walkthrough](architecture/README.md) for the current execution path.
+
 The user selected OpenAI Agents SDK with SandboxAgent, PostgreSQL for conversation
 history and operational state, and persistent sandbox files for learned memory.
 The initial milestone is a scheduled task that can continue after a worker restart.
