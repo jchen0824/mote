@@ -19,8 +19,12 @@ For every open update, record:
   memory, session, MCP, and tool changes; for `hud`, read settings and telemetry.
 - Check results, and the base they ran on. A green run on an old base is not
   evidence for current `main`.
-- Conflicts: `git merge-tree --write-tree origin/main <head>` for each PR, and
-  pairwise between PRs. Updates that both rewrite `uv.lock` often conflict.
+- Conflicts: `git merge-tree --write-tree origin/main <head>` for each PR. To
+  check the planned order, merge the heads one after another in that order in a
+  throwaway worktree at `origin/main` (`git merge --no-edit <head>`) and note the
+  first one that conflicts. Don't merge-tree two PR heads against each other:
+  heads opened on different bases report `uv.lock` conflicts that the real order
+  never hits. Dependabot rebases a conflicting PR after each merge.
 - Local proof on current `main` for runtime and tooling bumps: merge the head into
   a throwaway worktree and run `make check`, plus `make check-hud` for `hud` or
   SDK changes. Run `make check-integration` when Docker and a test database exist.
@@ -44,8 +48,10 @@ that depend on a runtime version (for example, plans that rely on SDK behavior).
 
 ## 3. Merge one at a time
 
-`main` requires up-to-date branches and the four checks (`quality`,
-`integration`, `hud`, `conventional-commits`). For each update, in order:
+`main` requires up-to-date branches and four checks on the PR (`quality`,
+`integration`, `hud`, `conventional-commits`). On `main` itself only `quality`,
+`integration` and `hud` run; `conventional-commits` runs on pull requests and
+shows as skipped. For each update, in order:
 
 1. Bring the branch up to date (Dependabot often rebases on its own; otherwise
    use GitHub's update-branch).
@@ -54,7 +60,8 @@ that depend on a runtime version (for example, plans that rely on SDK behavior).
    version you merge may not be the one you reviewed. Review the new version's
    notes before merging it.
 3. Squash-merge, pinned to that head SHA.
-4. Wait for `main`'s checks to pass before the next merge.
+4. Wait for `quality`, `integration` and `hud` to pass on the new `main` before
+   the next merge.
 5. Close the Linear issue. Dependabot PRs don't name the issue key, so Linear
    doesn't close it on merge.
 
@@ -66,9 +73,28 @@ Docker or database drivers), run the live memory scenario from
 [verify-mote](../verify-mote/SKILL.md#live-scenario-validation) on a machine with
 Docker and the user's model key, against the merged `main`:
 
-- Use a fresh worktree at `origin/main`; leave other local work untouched.
-- Confirm the installed version of the updated package before running.
-- Run `.agents/skills/verify-mote/verify.py --live --scenario memory` once.
+1. In the user's checkout (`<checkout>`), start the database as verify-mote
+   describes: `docker compose up -d --wait postgres`, `createdb` once, and
+   `docker pull python:3.12-slim`. Compose names its project after the folder,
+   so start it from the checkout, not from the worktree.
+2. Make a worktree at `origin/main` beside the checkout so other local work stays
+   untouched: `git -C <checkout> worktree add --detach <worktree> origin/main`.
+3. In the worktree, install the CLIs with the eval extra:
+   `uv sync --locked --extra eval`. A plain `uv sync --locked` leaves out `hud`,
+   and the run then fails with `ModuleNotFoundError`.
+4. Load the user's settings into the shell without copying the file:
+   `set -a; . <checkout>/.env; set +a`, then export `EVAL_DATABASE_URL` as
+   verify-mote shows. A worktree outside the checkout doesn't find its `.env`.
+   Never print these values.
+5. Confirm the installed version of the updated package, for example
+   `uv pip show openai-agents hud`.
+6. Run `.agents/skills/verify-mote/verify.py --live --scenario memory` once.
+7. Copy the printed `eval-results/verify-mote-*` directory into
+   `<checkout>/eval-results/` before removing the worktree.
+   `git worktree remove` deletes it, because `eval-results/` is ignored.
+
+If a step before 6 fails, it is a setup failure: fix it and rerun. Don't count
+it against the update.
 
 Record the commit, package versions, model name, exit code, both recall answers
 (persistent and reset), HUD rewards, any `Failed to enqueue sandbox memory` or
