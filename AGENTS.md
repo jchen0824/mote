@@ -54,8 +54,8 @@ Ordinary CI needs no model key and must not make paid model calls.
 
 ## pstack
 
-Claude Code sessions in this repo enable the pstack plugin (`pstack@jc-plugins`,
-from the private `jchen0824/claude-plugins` marketplace) through
+Claude Code sessions in this repo enable the pstack plugin (`pstack@cursor-plugins`,
+from Cursor's public `cursor/plugins` marketplace) through
 `.claude/settings.json`. Claude Code installs it once you trust the folder.
 
 - Run `/pstack:setup-pstack` once per machine. It writes the per-role model rule

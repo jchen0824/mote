@@ -1,13 +1,13 @@
 {
   "extraKnownMarketplaces": {
-    "jc-plugins": {
+    "cursor-plugins": {
       "source": {
         "source": "github",
-        "repo": "jchen0824/claude-plugins"
+        "repo": "cursor/plugins"
       }
     }
   },
   "enabledPlugins": {
-    "pstack@jc-plugins": true
+    "pstack@cursor-plugins": true
   }
 }
