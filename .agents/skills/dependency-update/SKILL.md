@@ -49,7 +49,10 @@ that depend on a runtime version (for example, plans that rely on SDK behavior).
 
 1. Bring the branch up to date (Dependabot often rebases on its own; otherwise
    use GitHub's update-branch).
-2. Wait for all four checks to pass on the new head.
+2. Wait for all four checks to pass on the new head. Read the head's title and
+   diff again: Dependabot can re-bump to a newer version when it rebases, so the
+   version you merge may not be the one you reviewed. Review the new version's
+   notes before merging it.
 3. Squash-merge, pinned to that head SHA.
 4. Wait for `main`'s checks to pass before the next merge.
 5. Close the Linear issue. Dependabot PRs don't name the issue key, so Linear
