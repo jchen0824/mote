@@ -52,6 +52,20 @@ Ordinary CI needs no model key and must not make paid model calls.
 | Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
+## pstack
+
+Claude Code sessions in this repo enable the pstack plugin (`pstack@jc-plugins`,
+from the private `jchen0824/claude-plugins` marketplace) through
+`.claude/settings.json`. Claude Code installs it once you trust the folder.
+
+- Run `/pstack:setup-pstack` once per machine. It writes the per-role model rule
+  to `~/.claude/rules/pstack-models.md`; keep role lines out of this file.
+- Use `/pstack:poteto-mode` for features, bug fixes and refactors that span modules.
+  Skip it for small, obvious edits.
+- pstack's verification step uses the `verify-mote` skill and the Make targets
+  above. pstack does not replace this guide: the workflow, checks and import
+  rules here still apply.
+
 ## Architecture and enforced rules
 
 - `models.py`: shared typed job contract.
