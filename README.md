@@ -1,5 +1,7 @@
 # Mote
 
+See [how Mote runs a job](docs/architecture/README.md) for the architecture diagram and a meeting reschedule walkthrough.
+
 Mote is a research prototype for proactive personal agents using OpenAI Agents SDK,
 SandboxAgent, PostgreSQL conversations, and persistent sandbox memory. The research
 focus is when an agent should act, ask, notify, or stay quiet. See the
@@ -8,6 +10,9 @@ focus is when an agent should act, ask, notify, or stay quiet. See the
 Contributors and coding agents start with [AGENTS.md](AGENTS.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md). Repository skills guide runtime and evaluation
 work; CI runs executable quality and architecture checks.
+
+Mote currently retains the bootstrap `personal_agent` Python namespace and
+`personal-agent*` commands; see [package naming](CONTRIBUTING.md#project-and-package-names).
 
 ## Run locally
 
@@ -84,6 +89,10 @@ uv run personal-agent-eval --scenario quiet-week
 uv run --extra eval personal-agent-eval --backend hud
 ```
 
+A separate [memory experiment](docs/memory-evaluation.md) tests preference retention
+and revision across fresh conversations, comparing a persistent workspace with a
+reset workspace. Run its deterministic fixture with `uv run personal-agent-memory-eval`.
+
 See [evaluation setup and scoring](docs/evaluation.md) before interpreting results.
 The reference actor validates the fixture; its scores are not model performance.
 
@@ -92,12 +101,13 @@ The reference actor validates the fixture; its scores are not model performance.
 ```sh
 make check
 make check-hud
-# Real PostgreSQL and Docker, against a dedicated disposable database:
-TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/test_agents make check-integration
+# Real PostgreSQL and Docker, against an isolated test instance:
+TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/postgres make check-integration
 ```
 
-Integration tests create and drop `agent_jobs` and use the SDK session tables in the test database. They exercise
-worker persistence with a deterministic runner and require no API key.
+Each database-backed integration test creates and drops its own database. The
+test role needs `CREATEDB`. Worker persistence tests use a deterministic runner
+and require no API key.
 Both gates reject skipped tests. The quality gate also runs Ruff formatting and
 linting, mypy, repository conventions, and a package build. CI invokes these same
 commands; [GitHub branch rules](CONTRIBUTING.md#making-ci-a-merge-gate) still need

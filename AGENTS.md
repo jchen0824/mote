@@ -12,7 +12,7 @@ workspace and learned memory. See [research direction](docs/research.md).
 
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
-executor, two synthetic episode fixtures, and a local HUD adapter. Hosted HUD
+executor, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
 execution, a web UI, connectors, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
@@ -34,12 +34,13 @@ uv sync --locked                # development dependencies and local package
 make check                      # lint, formatting, types, conventions, unit tests, build
 make check-integration          # real PostgreSQL and Docker; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
+make docs-architecture          # regenerate diagrams with test PostgreSQL
 make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
 ```
 
-Integration tests drop/recreate test tables. Never use the personal-agent database
-or a database containing user data. See [contributing](CONTRIBUTING.md) for setup.
+Database integration tests create a fresh database per test. Use a `/postgres`
+maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
 Ordinary CI needs no model key and must not make paid model calls.
 
@@ -48,6 +49,7 @@ Ordinary CI needs no model key and must not make paid model calls.
 | Area | Read first |
 | --- | --- |
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
+| Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## Architecture and enforced rules
@@ -66,6 +68,8 @@ Ordinary CI needs no model key and must not make paid model calls.
   sandbox adapter, local HUD bridge, and experiment CLI. The convention check also
   keeps SDK/HUD/runtime imports out of the world, grader, driver, and reference actor.
   Only public observations reach the model; private fixtures stay on the host.
+  The memory experiment probes retention and revision without prior answers in
+  observations; its reset arm removes all workspace state, not just SDK memory.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes
   the same Make targets. CI runs checks; GitHub branch rules make them merge gates.
 - `tests/`: ordinary tests plus explicitly marked PostgreSQL/Docker integration tests.

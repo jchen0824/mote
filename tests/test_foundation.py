@@ -6,11 +6,12 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from personal_agent.cli import timestamp
 from personal_agent.store import enqueue, list_jobs, retry
-from personal_agent.worker import run_once
+from personal_agent.worker import WORKSPACE_LOCK, run_once
 
 
 def test_schedule_requires_explicit_timezone():
@@ -104,6 +105,69 @@ def test_failed_job_requires_retry(database):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("cancel_at", ["lock_commit", "runner"])
+def test_cancelled_worker_releases_lock_to_another_session(database, monkeypatch, cancel_at):
+    async def scenario():
+        engine = create_async_engine(database)
+        successor = create_async_engine(database)
+        paused = asyncio.Event()
+        wait_forever = asyncio.Event()
+        commit = AsyncConnection.commit
+
+        async def pause_commit(connection):
+            # The advisory lock query already succeeded when the worker gets here.
+            if connection.engine is engine and not paused.is_set():
+                paused.set()
+                await wait_forever.wait()
+            await commit(connection)
+
+        async def runner(job):
+            paused.set()
+            await wait_forever.wait()
+
+        async def recover(job):
+            return "Completed by successor"
+
+        try:
+            await enqueue(engine, "Prepare brief", datetime.now(UTC), "brief")
+            if cancel_at == "lock_commit":
+                monkeypatch.setattr(AsyncConnection, "commit", pause_commit)
+            worker = asyncio.create_task(run_once(engine, runner))
+            try:
+                await asyncio.wait_for(paused.wait(), timeout=5)
+                async with successor.connect() as observer:
+                    lock_sql = text("SELECT pg_try_advisory_lock(:key)")
+                    assert await observer.scalar(lock_sql, {"key": WORKSPACE_LOCK}) is False
+                    worker.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(worker, timeout=5)
+                    assert await observer.scalar(lock_sql, {"key": WORKSPACE_LOCK}) is True
+                    assert (
+                        await observer.scalar(
+                            text("SELECT pg_advisory_unlock(:key)"), {"key": WORKSPACE_LOCK}
+                        )
+                        is True
+                    )
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+            assert (await list_jobs(successor))[0]["status"] == (
+                "queued" if cancel_at == "lock_commit" else "running"
+            )
+            assert await run_once(successor, recover)
+            row = (await list_jobs(successor))[0]
+            assert row["status"] == "completed"
+            assert row["result"] == "Completed by successor"
+            assert row["attempts"] == (1 if cancel_at == "lock_commit" else 2)
+        finally:
+            await successor.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
 def test_process_crash_releases_lock_and_recovers_job(database):
     async def seed():
         engine = create_async_engine(database)
@@ -117,7 +181,8 @@ def test_process_crash_releases_lock_and_recovers_job(database):
             "-c",
             """
 import asyncio, os
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from personal_agent.worker import run_once
 async def crash(job):
     os._exit(23)

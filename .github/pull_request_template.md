@@ -12,3 +12,9 @@ What problem does this solve? Describe the resulting behavior.
 ## Limits
 
 What remains unverified? Explain intentional changes to gates, graders, or permissions.
+
+## Architecture
+
+If job ownership, persistence, tools or retries changed, run `make docs-architecture`
+with test PostgreSQL. Which reschedule outcomes or explanations in
+`docs/architecture/README.md` need updating?
