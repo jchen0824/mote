@@ -1,5 +1,7 @@
 # Mote
 
+See [how Mote runs a job](docs/architecture/README.md) for the architecture diagram and a meeting reschedule walkthrough.
+
 Mote is a research prototype for proactive personal agents using OpenAI Agents SDK,
 SandboxAgent, PostgreSQL conversations, and persistent sandbox memory. The research
 focus is when an agent should act, ask, notify, or stay quiet. See the
