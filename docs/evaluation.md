@@ -15,7 +15,7 @@ uv run --extra eval personal-agent-eval --backend hud
 make check-hud
 ```
 
-The optional dependency is pinned to HUD 0.6.23, whose installed API implements the
+The optional dependency is pinned to HUD 0.6.24, whose installed API implements the
 v6 custom-harness interface. No HUD account is needed. Each command writes a new
 UUID directory under `eval-results/`, with a report for each policy. The reference
 actor is a deterministic fixture for testing the environment; its results must not

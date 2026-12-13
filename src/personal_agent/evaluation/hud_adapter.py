@@ -6,6 +6,7 @@ import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from .episode import Actor, EpisodeResult, Limits, Policy, Wake, run_episode
 from .grading import grade
@@ -21,17 +22,22 @@ from .memory import (
 from .world import World
 
 
+def _step_payload(event: Any) -> Any:
+    # HUD validates step extras as JSON values; dataclass tuples become lists.
+    return json.loads(json.dumps(asdict(event)))
+
+
 async def configure_local_hud(trace_dir: Path) -> None:
     # Set before importing HUD, including when credentials exist on the host.
     os.environ["HUD_TELEMETRY_ENABLED"] = "0"
     os.environ["HUD_CLI_ANALYTICS_ENABLED"] = "0"
-    resolved_trace_dir = str(await asyncio.to_thread(trace_dir.resolve))
-    os.environ["HUD_TELEMETRY_LOCAL_DIR"] = resolved_trace_dir
+    resolved_trace_dir = await asyncio.to_thread(trace_dir.resolve)
+    os.environ["HUD_TRACE_DIR"] = str(resolved_trace_dir)
     from hud.settings import settings
 
     settings.telemetry_enabled = False
     settings.cli_analytics_enabled = False
-    settings.telemetry_local_dir = resolved_trace_dir
+    settings.trace_dir = resolved_trace_dir
 
 
 async def run_with_hud(
@@ -43,9 +49,10 @@ async def run_with_hud(
     on_wake: Callable[[Wake], None] | None = None,
 ) -> tuple[EpisodeResult, float]:
     await configure_local_hud(trace_dir)
-    from hud import Environment, LocalRuntime, Run
+    from hud import Environment, Run
     from hud.agents.base import Agent
     from hud.agents.types import AgentConfig, Step
+    from hud.runtime import LocalRuntime
 
     env = Environment(name="personal-week", version="0.1.0")
     completed: list[EpisodeResult] = []
@@ -64,7 +71,7 @@ async def run_with_hud(
         async def __call__(self, run: Run) -> None:
             def record(wake: Wake) -> None:
                 # These are harness events, not fabricated model-level traces.
-                run.record(Step(source="system", extra={"episode_wake": asdict(wake)}))
+                run.record(Step(source="system", extra={"episode_wake": _step_payload(wake)}))
                 if on_wake:
                     on_wake(wake)
 
@@ -88,9 +95,10 @@ async def run_memory_with_hud(
     on_wake: MemoryWakeCallback | None = None,
 ) -> tuple[MemoryResult, float]:
     await configure_local_hud(trace_dir)
-    from hud import Environment, LocalRuntime, Run
+    from hud import Environment, Run
     from hud.agents.base import Agent
     from hud.agents.types import AgentConfig, Step
+    from hud.runtime import LocalRuntime
 
     env = Environment(name="personal-memory", version=definition.version)
     completed: list[MemoryResult] = []
@@ -108,7 +116,7 @@ async def run_memory_with_hud(
     class MemoryHarness(Agent[AgentConfig]):
         async def __call__(self, run: Run) -> None:
             def record(wake: MemoryWake) -> Awaitable[None] | None:
-                run.record(Step(source="system", extra={"memory_wake": asdict(wake)}))
+                run.record(Step(source="system", extra={"memory_wake": _step_payload(wake)}))
                 return on_wake(wake) if on_wake else None
 
             result = await run_memory_trial(
