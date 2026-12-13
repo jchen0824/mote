@@ -18,20 +18,22 @@ existing command compatibility.
 Install Python 3.12+, uv, and Docker. Run `uv sync --locked` and `make check`.
 This gate needs no `.env`, API key, PostgreSQL service, or HUD account.
 
-For integration tests, start an isolated test database and pull the sandbox image:
+For integration tests, start an isolated PostgreSQL instance and pull the sandbox image:
 
 ```sh
 docker run --detach --rm --name personal-agent-tests \
   -e POSTGRES_USER=personal_agent -e POSTGRES_PASSWORD=testonly \
-  -e POSTGRES_DB=personal_agent_test -p 127.0.0.1:55433:5432 postgres:17
-docker exec personal-agent-tests pg_isready -U personal_agent -d personal_agent_test
+  -p 127.0.0.1:55433:5432 postgres:17
+docker exec personal-agent-tests pg_isready -U personal_agent -d postgres
 # Wait for pg_isready to report accepting connections before proceeding.
 docker pull python:3.12-slim
-TEST_DATABASE_URL=postgresql+asyncpg://personal_agent:testonly@localhost:55433/personal_agent_test make check-integration
+TEST_DATABASE_URL=postgresql+asyncpg://personal_agent:testonly@localhost:55433/postgres make check-integration
 docker stop personal-agent-tests
 ```
 
-Tests create and drop tables. Use only a disposable database. The integration gate
+Point `TEST_DATABASE_URL` at the `postgres` maintenance database on the test
+instance. The role needs `CREATEDB`. Each database-backed test creates a new
+`mote_test_*` database and drops only the database it created. The integration gate
 fails when tests skip. Ordinary CI runs deterministic tests with synthetic data;
 model-based experiments need a separately configured model and budget.
 
@@ -66,16 +68,27 @@ publish a release as part of ordinary feature work.
 
 ## Making CI a merge gate
 
-The repository includes workflows named `quality`, `integration`, `hud`, and
-`conventional-commits`. After publishing to GitHub and verifying their first runs,
-configure a ruleset for `main` that requires these checks, pull requests, and an
-up-to-date branch; block force pushes and deletion and control bypass permissions.
-Squash merging keeps the validated PR title as the commit subject.
+The [main CI ruleset](.github/rulesets/main-ci.json) requires a pull request and
+an up-to-date branch with passing quality, integration, HUD and commit checks.
+The check contexts are bound to the GitHub Actions app. The ruleset permits a
+solo maintainer to merge a passing PR without an additional human approval.
+The existing `protect_main` ruleset separately prevents force pushes and deletion.
 
-Workflow files do not create branch protection, and the presence of this document
-does not prove remote enforcement.
-Changes to CI, policy, and graders deserve explicit review: ordinary PR checks run
-the candidate code and are not tamper-proof against someone authorized to edit them.
+After merge, a repository administrator can import the JSON under **Settings →
+Rules → Rulesets → New ruleset → Import a ruleset**. If `mote-main-ci` already
+exists, edit it in place. Merging this file alone does not activate GitHub rules.
+Before activation, verify all four jobs have reported on a PR. To inspect the
+effective rules after activation, run:
+
+```sh
+gh api repos/jchen0824/mote/rules/branches/main \
+  --jq '.[] | {type, parameters, ruleset_source}'
+```
+
+Confirm the pull request rule and all four required contexts above, strict
+status checks, and the existing deletion and non-fast-forward rules. On a
+disposable PR with a deliberately failing check, verify GitHub blocks merging
+under an ordinary contributor account, then close the PR without merging.
 
 ## Research contributions
 
