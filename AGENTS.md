@@ -24,6 +24,8 @@ Run `make check`. For storage, worker, sandbox, or dependency changes also run
 `make check-integration` against a disposable database. Both commands run in CI.
 Fix failures at their cause; explain intentional changes to checks and graders.
 Use Conventional Commits and the [PR template](.github/pull_request_template.md).
+Commits and pull requests carry no AI attribution: no `Co-Authored-By` trailer
+naming an AI model and no "Generated with" line in descriptions.
 Publishing, releases, deployment, and repository administration require the user's
 instruction; implementing a feature does not imply those actions.
 
@@ -78,6 +80,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   effects/audit. It also cannot import the SDK, runtime, Docker, HUD, or CLI.
   Tool identities and clocks are host-bound; event text and memory cannot grant
   permissions. Local notification records are not external delivery.
+- `tools.py`: the tool registry read from `MOTE_TOOLS`, or the built-in tools when it is
+  unset. It parses and validates config only; it cannot import the SDK, Docker, HUD,
+  runtime, or CLI, and declaring an effect or approval there enforces nothing by itself.
 - `runtime.py`: Agents SDK, typed event tools, and Docker integration. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
   sandbox adapter, local HUD bridge, and experiment CLI. The convention check also
