@@ -1,0 +1,242 @@
+"""Declarative tool registry. Config is data; the host still binds identity and authority."""
+
+import re
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Annotated, Any, Literal, NoReturn
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+Effect = Literal["none", "local", "external"]
+Approval = Literal["never", "always"]
+Grant = Literal["none", "goal", "global"]
+Dedupe = Literal["revision", "arguments"]
+Kind = Literal["builtin", "mcp_stdio", "mcp_http", "host_cli"]
+BuiltinName = Literal["read_goal", "save_brief", "notify"]
+
+# OpenAI rejects dots in tool names, so resolved names stay within this pattern.
+NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+KINDS: tuple[str, ...] = ("builtin", "mcp_stdio", "mcp_http", "host_cli")
+
+
+class ToolConfigError(ValueError):
+    """Raised for any unusable tool configuration; the CLI reports it at startup."""
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    provider: str
+    kind: Kind
+    effect: Effect
+    approval: Approval
+    grant: Grant
+    dedupe: Dedupe
+
+
+# The built-in tools keep the policy they already have in control.py. The notify grant
+# is still enforced by goals.allow_notify; the registry only records it until Phase 2.
+BUILTIN_SPECS: dict[BuiltinName, ToolSpec] = {
+    "read_goal": ToolSpec("read_goal", "builtin", "builtin", "none", "never", "none", "revision"),
+    "save_brief": ToolSpec(
+        "save_brief", "builtin", "builtin", "local", "never", "none", "revision"
+    ),
+    "notify": ToolSpec("notify", "builtin", "builtin", "local", "never", "goal", "revision"),
+}
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ToolOverride(Strict):
+    effect: Effect | None = None
+    approval: Approval | None = None
+    grant: Grant | None = None
+    dedupe: Dedupe | None = None
+
+
+class BuiltinProvider(Strict):
+    id: str
+    kind: Literal["builtin"]
+    tools: list[BuiltinName]
+
+
+class McpProvider(Strict):
+    id: str
+    env_from_host: list[str] = []
+    # An explicit allow list keeps a server from widening the agent's reach on its own.
+    allow: list[str] = Field(min_length=1)
+    default_effect: Effect = "none"
+    tools: dict[str, ToolOverride] = {}
+
+    @model_validator(mode="after")
+    def overrides_are_allowed(self) -> "McpProvider":
+        unknown = sorted(set(self.tools) - set(self.allow))
+        if unknown:
+            raise ValueError(f"overrides {unknown} are not in allow")
+        return self
+
+
+class McpStdioProvider(McpProvider):
+    kind: Literal["mcp_stdio"]
+    command: str
+    args: list[str] = []
+
+
+class McpHttpProvider(McpProvider):
+    kind: Literal["mcp_http"]
+    url: str
+
+
+class HostCliProvider(Strict):
+    id: str
+    kind: Literal["host_cli"]
+    argv: list[str] = Field(min_length=1)
+    allow_args: list[str] = []
+    timeout_s: float = Field(gt=0)
+    max_output_bytes: int = Field(gt=0)
+    env_from_host: list[str] = []
+    effect: Effect = "none"
+    approval: Approval | None = None
+    grant: Grant | None = None
+    dedupe: Dedupe | None = None
+
+
+Provider = Annotated[
+    BuiltinProvider | McpStdioProvider | McpHttpProvider | HostCliProvider,
+    Field(discriminator="kind"),
+]
+
+
+class ToolConfig(Strict):
+    provider: list[Provider] = []
+
+
+@dataclass(frozen=True)
+class ToolRegistry:
+    specs: tuple[ToolSpec, ...]
+
+
+NO_TOOLS = ToolRegistry(())
+DEFAULT_TOOLS = ToolRegistry(tuple(BUILTIN_SPECS.values()))
+
+
+def _fail(path: Path, problem: str) -> NoReturn:
+    raise ToolConfigError(f"MOTE_TOOLS {path}: {problem}")
+
+
+def _provider_label(raw: Mapping[str, Any], index: int) -> str:
+    providers = raw.get("provider")
+    entry = providers[index] if isinstance(providers, list) and index < len(providers) else None
+    name = entry.get("id") if isinstance(entry, dict) else None
+    return f"provider {name!r}: " if isinstance(name, str) else f"provider #{index}: "
+
+
+def _problem(error: Mapping[str, Any], raw: Mapping[str, Any]) -> str:
+    location = list(error["loc"])
+    label = ""
+    if len(location) >= 2 and location[0] == "provider" and isinstance(location[1], int):
+        label = _provider_label(raw, location[1])
+        location = location[2:]
+        if location and location[0] in KINDS:
+            location = location[1:]
+    if error["type"] == "union_tag_invalid":
+        return f"{label}unknown kind {error.get('ctx', {}).get('tag')!r}"
+    if error["type"] == "union_tag_not_found":
+        return f"{label}missing kind"
+    field = ".".join(str(part) for part in location)
+    if error["type"] == "missing":
+        return f"{label}missing {field}"
+    return f"{label}{field}: {error['msg']}" if field else f"{label}{error['msg']}"
+
+
+def _spec(
+    path: Path,
+    name: str,
+    provider: str,
+    kind: Kind,
+    effect: Effect,
+    approval: Approval | None,
+    grant: Grant | None,
+    dedupe: Dedupe | None,
+) -> ToolSpec:
+    if not NAME_PATTERN.match(name):
+        _fail(path, f"tool {name!r}: name must match {NAME_PATTERN.pattern}")
+    if effect == "external" and approval is None:
+        _fail(path, f"external tool {name!r} needs an explicit approval")
+    return ToolSpec(
+        name=name,
+        provider=provider,
+        kind=kind,
+        effect=effect,
+        approval=approval or "never",
+        grant=grant or ("none" if effect == "none" else "goal"),
+        dedupe=dedupe or ("arguments" if effect == "external" else "revision"),
+    )
+
+
+def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
+    specs: list[ToolSpec] = []
+    providers: set[str] = set()
+    for provider in config.provider:
+        if provider.id in providers:
+            _fail(path, f"provider {provider.id!r} is declared twice")
+        providers.add(provider.id)
+        if isinstance(provider, BuiltinProvider):
+            for builtin in provider.tools:
+                specs.append(replace(BUILTIN_SPECS[builtin], provider=provider.id))
+        elif isinstance(provider, HostCliProvider):
+            specs.append(
+                _spec(
+                    path,
+                    provider.id,
+                    provider.id,
+                    provider.kind,
+                    provider.effect,
+                    provider.approval,
+                    provider.grant,
+                    provider.dedupe,
+                )
+            )
+        else:
+            for name in provider.allow:
+                override = provider.tools.get(name, ToolOverride())
+                specs.append(
+                    _spec(
+                        path,
+                        f"{provider.id}__{name}",
+                        provider.id,
+                        provider.kind,
+                        override.effect or provider.default_effect,
+                        override.approval,
+                        override.grant,
+                        override.dedupe,
+                    )
+                )
+    names: set[str] = set()
+    for spec in specs:
+        if spec.name in names:
+            _fail(path, f"tool {spec.name!r} is declared twice")
+        names.add(spec.name)
+    return ToolRegistry(tuple(specs))
+
+
+def load_registry(path: Path | None) -> ToolRegistry:
+    """Read the registry from TOML. Without a config the agent keeps today's built-in tools."""
+    if path is None:
+        return DEFAULT_TOOLS
+    try:
+        with path.open("rb") as handle:
+            raw = tomllib.load(handle)
+    except OSError as error:
+        _fail(path, f"cannot read the tool config ({error.strerror or error})")
+    except tomllib.TOMLDecodeError as error:
+        _fail(path, f"invalid TOML ({error})")
+    try:
+        config = ToolConfig.model_validate(raw)
+    except ValidationError as error:
+        _fail(path, "; ".join(_problem(item, raw) for item in error.errors()))
+    return _resolve(path, config)

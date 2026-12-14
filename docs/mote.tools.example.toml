@@ -1,0 +1,26 @@
+# Example tool registry. Point MOTE_TOOLS at a copy of this file to use it.
+# Phase 1 loads and validates every provider below, but only builtin providers run.
+# A worker configured with any other kind fails at startup.
+
+# The three host-built tools. This provider alone matches the default with no config.
+[[provider]]
+id = "core"
+kind = "builtin"
+tools = ["read_goal", "save_brief", "notify"]
+
+# An MCP server over stdio. allow is required: the server cannot widen its own reach.
+# Tool names are prefixed with the provider id, so this exposes github__list_issues.
+[[provider]]
+id = "github"
+kind = "mcp_stdio"
+command = "gh-mcp"
+args = ["--stdio"]
+env_from_host = ["GITHUB_TOKEN"]
+allow = ["list_issues", "comment"]
+default_effect = "none"
+
+# A tool that leaves the host needs an explicit approval; there is no implicit default.
+[provider.tools.comment]
+effect = "external"
+approval = "always"
+dedupe = "arguments"

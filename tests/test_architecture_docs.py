@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import Table
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import cli, control, runtime, store, worker
+from personal_agent import cli, control, runtime, store, tools, worker
 
 GUIDE = Path(__file__).resolve().parents[1] / "docs/architecture/README.md"
 
@@ -31,7 +31,7 @@ def diagram(request, name, lines):
 
 def test_system_diagram(request, monkeypatch):
     # Show direct bindings between the execution modules, including imported tables.
-    modules = (cli, worker, runtime, control, store)
+    modules = (cli, worker, runtime, control, store, tools)
     lines = ["flowchart LR"]
     for module in modules:
         name = module.__name__.split(".")[-1]
@@ -46,9 +46,10 @@ def test_system_diagram(request, monkeypatch):
             lines.append(f'    {name} --> {table}[("{table}")]')
 
     monkeypatch.setattr(control, "read_goal", AsyncMock(return_value={"revision": 1}))
-    tools = asyncio.run(runtime.event_tools(None, "example-job"))
-    labels = "<br/>".join(sorted(tool.name for tool in tools))
-    lines.append(f'    runtime --> Tools["Event tools<br/>{labels}"]')
+    # Show the tools a worker gets with no MOTE_TOOLS config, not every tool that exists.
+    bound = asyncio.run(runtime.build_tools(tools.DEFAULT_TOOLS, None, "example-job"))
+    labels = "<br/>".join(sorted(tool.name for tool in bound))
+    lines.append(f'    runtime --> RegisteredTools["Default tools<br/>{labels}"]')
     for component in (runtime.SandboxAgent, runtime.DockerSandboxClient, runtime.SQLAlchemySession):
         lines.append(f"    runtime --> {component.__name__}")
     diagram(request, "system", lines)

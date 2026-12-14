@@ -14,7 +14,9 @@ what can it remember from the first run?
 The arrows show which modules import or expose other components. The CLI passes
 the sandbox runner to the worker, so the worker can run a job without importing
 the SDK itself. The cylinders list PostgreSQL tables visible in each module.
-The shared `agent_jobs` table connects event ingestion and worker polling.
+The shared `agent_jobs` table connects event ingestion and worker polling. The CLI
+reads the tool registry and passes it to the runner, which builds the tools it names;
+with no `MOTE_TOOLS` config that is the three default tools shown here.
 
 <!-- generated: system -->
 ```mermaid
@@ -23,8 +25,10 @@ flowchart LR
     cli --> runtime
     cli --> control
     cli --> store
+    cli --> tools
     worker --> agent_jobs[("agent_jobs")]
     runtime --> control
+    runtime --> tools
     control --> agent_action_attempts[("agent_action_attempts")]
     control --> agent_effects[("agent_effects")]
     control --> agent_event_jobs[("agent_event_jobs")]
@@ -32,7 +36,7 @@ flowchart LR
     control --> agent_goals[("agent_goals")]
     control --> agent_jobs[("agent_jobs")]
     store --> agent_jobs[("agent_jobs")]
-    runtime --> Tools["Event tools<br/>notify<br/>read_goal<br/>save_brief"]
+    runtime --> RegisteredTools["Default tools<br/>notify<br/>read_goal<br/>save_brief"]
     runtime --> SandboxAgent
     runtime --> DockerSandboxClient
     runtime --> SQLAlchemySession
