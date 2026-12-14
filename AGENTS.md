@@ -24,6 +24,8 @@ Run `make check`. For storage, worker, sandbox, or dependency changes also run
 `make check-integration` against a disposable database. Both commands run in CI.
 Fix failures at their cause; explain intentional changes to checks and graders.
 Use Conventional Commits and the [PR template](.github/pull_request_template.md).
+Commits and pull requests carry no AI attribution: no `Co-Authored-By` trailer
+naming an AI model and no "Generated with" line in descriptions.
 Publishing, releases, deployment, and repository administration require the user's
 instruction; implementing a feature does not imply those actions.
 
