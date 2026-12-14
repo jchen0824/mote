@@ -44,6 +44,18 @@ reused key must have exactly the same prompt and scheduled instant. Times must
 include a timezone. Failed jobs remain visible and can be requeued with
 `uv run personal-agent retry JOB_ID`.
 
+## Tool registry
+
+The agent's tools come from a registry instead of a hardcoded list. With `MOTE_TOOLS`
+unset the agent keeps the built-in `read_goal`, `save_brief` and `notify` tools, which
+is the behavior before the registry existed. Set `MOTE_TOOLS` to a TOML file to choose
+a subset, and to declare the effect, approval, grant and dedupe policy of each tool.
+See [the example config](docs/mote.tools.example.toml).
+
+Only `builtin` providers run today. The file format already covers MCP and host CLI
+providers so their policy can be reviewed, but a worker configured with one of those
+exits at startup. A bad config fails the same way, before any job runs.
+
 ## Storage and recovery
 
 PostgreSQL holds jobs, results, and SDK conversation history. `.agent-data/sandbox.json`
@@ -75,6 +87,10 @@ goals. Local calendar events create or coalesce jobs; typed Python tools save
 briefs and local notification records through a trusted, audited executor.
 See the [event-driven walkthrough](docs/event-driven.md). Run `personal-agent init`
 after upgrading to create its additional tables.
+
+A TOML tool registry selects which of those tools the agent gets and records each
+tool's declared effect and approval; MCP and host CLI providers validate but do not
+run yet.
 
 Remote event ingestion, real connector delivery, agent-created follow-ups, a
 permission UI, and multi-user management remain future work.

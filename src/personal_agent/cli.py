@@ -10,6 +10,7 @@ from . import control
 from .config import Settings
 from .runtime import SandboxRunner
 from .store import enqueue, initialize, list_jobs, retry
+from .tools import load_registry
 from .worker import run_once
 
 
@@ -87,7 +88,8 @@ async def execute(args: argparse.Namespace) -> None:
             await retry(engine, args.job_id)
             print("Task queued")
         elif args.command == "work":
-            runner = SandboxRunner(settings, engine, enable_event_tools=True)
+            # Load the registry before the loop so a bad config fails at startup.
+            runner = SandboxRunner(settings, engine, tools=load_registry(settings.tools_path))
             while True:
                 worked = await run_once(engine, runner)
                 if args.once:
