@@ -56,6 +56,34 @@ Only `builtin` providers run today. The file format already covers MCP and host 
 providers so their policy can be reviewed, but a worker configured with one of those
 exits at startup. A bad config fails the same way, before any job runs.
 
+## Tool grants
+
+A registered tool still needs a grant before the agent may call it. Grants are rows
+in `agent_grants`, one per tool, and each one covers a single goal or every goal.
+
+```sh
+uv run personal-agent grant notify --goal "$goal_id"
+uv run personal-agent grant notify --global
+```
+
+`personal-agent goal --notify` writes the same per-goal notify grant when it creates
+the goal. Tools whose registry entry sets `grant = "none"`, such as `read_goal`, need
+no grant. A call with no matching grant is denied as `denied_permission` and recorded
+in `agent_action_attempts`, which also records read-only calls.
+
+Databases created before grants existed keep `agent_goals.allow_notify`, and
+`personal-agent init` cannot alter an existing table. Upgrade such a database once
+with [the migration script](scripts/migrate_tool_grants.sql), which converts every
+`allow_notify` goal into a notify grant:
+
+```sh
+# psql takes a plain PostgreSQL URL, so drop the +asyncpg driver from DATABASE_URL.
+psql postgresql://personal_agent:localdev@localhost:55432/personal_agent \
+  -f scripts/migrate_tool_grants.sql
+```
+
+Running it a second time changes nothing and says the database is already migrated.
+
 ## Storage and recovery
 
 PostgreSQL holds jobs, results, and SDK conversation history. `.agent-data/sandbox.json`
@@ -90,7 +118,7 @@ after upgrading to create its additional tables.
 
 A TOML tool registry selects which of those tools the agent gets and records each
 tool's declared effect and approval; MCP and host CLI providers validate but do not
-run yet.
+run yet. Per-tool grants decide which registered tools a goal may actually call.
 
 Remote event ingestion, real connector delivery, agent-created follow-ups, a
 permission UI, and multi-user management remain future work.

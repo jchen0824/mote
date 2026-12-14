@@ -77,12 +77,16 @@ from Cursor's public `cursor/plugins` marketplace) through
   or HUD. The AST convention check enforces direct import boundaries; it is not
   a security mechanism or a complete transitive dependency analysis.
 - `control.py`: trusted event ingestion, grants, job bindings, and atomic local
-  effects/audit. It also cannot import the SDK, runtime, Docker, HUD, or CLI.
-  Tool identities and clocks are host-bound; event text and memory cannot grant
+  effects/audit. It also cannot import the SDK, runtime, Docker, HUD, or CLI; it may
+  import `tools.py`, whose specs it reads. Every tool call, read-only ones included,
+  goes through `invoke_tool`, which authorizes it against `agent_grants`, derives the
+  idempotency key, and writes the attempt row in the effect's transaction. Tool
+  identities, keys and clocks are host-bound; event text and memory cannot grant
   permissions. Local notification records are not external delivery.
 - `tools.py`: the tool registry read from `MOTE_TOOLS`, or the built-in tools when it is
   unset. It parses and validates config only; it cannot import the SDK, Docker, HUD,
-  runtime, or CLI, and declaring an effect or approval there enforces nothing by itself.
+  runtime, or CLI. `control.py` enforces a spec's `grant` and `dedupe`; a declared
+  effect or approval still enforces nothing by itself.
 - `runtime.py`: Agents SDK, typed event tools, and Docker integration. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
   sandbox adapter, local HUD bridge, and experiment CLI. The convention check also

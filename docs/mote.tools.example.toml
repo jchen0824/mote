@@ -20,6 +20,9 @@ allow = ["list_issues", "comment"]
 default_effect = "none"
 
 # A tool that leaves the host needs an explicit approval; there is no implicit default.
+# grant defaults to "goal" for a tool with an effect, so `personal-agent grant
+# github__comment --goal GOAL_ID` must run before the agent may call it. dedupe
+# "arguments" gives each distinct call its own idempotency key.
 [provider.tools.comment]
 effect = "external"
 approval = "always"

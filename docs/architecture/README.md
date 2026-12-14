@@ -29,11 +29,13 @@ flowchart LR
     worker --> agent_jobs[("agent_jobs")]
     runtime --> control
     runtime --> tools
+    control --> tools
     control --> agent_action_attempts[("agent_action_attempts")]
     control --> agent_effects[("agent_effects")]
     control --> agent_event_jobs[("agent_event_jobs")]
     control --> agent_events[("agent_events")]
     control --> agent_goals[("agent_goals")]
+    control --> agent_grants[("agent_grants")]
     control --> agent_jobs[("agent_jobs")]
     store --> agent_jobs[("agent_jobs")]
     runtime --> RegisteredTools["Default tools<br/>notify<br/>read_goal<br/>save_brief"]

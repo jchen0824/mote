@@ -16,10 +16,17 @@ already occur; introduce idempotency at the action boundary before claiming it.
 
 `tools.py` holds the tool registry: config parsing and policy as data, with no SDK,
 Docker, HUD, runtime, or CLI import. Keep tool construction in `runtime.py`, and keep
-authority on the host. A declared effect, approval, or grant in config is a record of
-policy, not enforcement; `control.py` still decides what an action may do. Changing a
-tool's name, description, or schema changes what the model sees, so update the golden
-snapshot in `tests/test_tools.py` deliberately.
+authority on the host. `control.invoke_tool` is the only path from a tool to a local
+effect; it reads the spec's `grant` and `dedupe` and audits every call, reads included.
+A declared effect or approval in config is still a record of policy, not enforcement.
+Changing a tool's name, description, or schema changes what the model sees, so update
+the golden snapshot in `tests/test_tools.py` deliberately.
+
+Permission lives in `agent_grants`, keyed by tool and by goal or by every goal. Adding
+a tool means adding its spec, its grant, and whatever per-tool validation and policy
+checks `control.py` applies before it records an effect. Grants cannot be read or
+written by the model. `create_all` never alters an existing table, so a column or
+constraint change needs a script in `scripts/` and a test that migrates the old shape.
 
 For memory changes, check three separate outcomes: task result, consolidated memory,
 and snapshot recovery. A completed job can coexist with a failed SDK memory phase.

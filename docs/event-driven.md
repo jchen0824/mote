@@ -46,8 +46,10 @@ not a summary of every event in a burst. All accepted events remain in the inbox
 An event arriving during execution creates a successor job; the old job immediately
 loses permission to create effects for the older revision.
 
-`--notify` is an explicit grant for local notification records. Without it, the
-agent may save drafts only. `uv run personal-agent pause-goal "$goal_id"` blocks
+`--notify` writes an explicit grant for local notification records. Without it, the
+agent may save drafts only. `uv run personal-agent grant notify --goal "$goal_id"`
+adds the same grant later, and `--global` grants a tool for every goal.
+`uv run personal-agent pause-goal "$goal_id"` blocks
 new wakes and subsequent action attempts, including from an already running job.
 It does not interrupt an in-flight model request or undo committed effects.
 
@@ -63,7 +65,8 @@ Trusted local event ingestion
 ```
 
 - `read_goal()` returns the authoritative goal, current revision, requested headings,
-  notification grant, stale-job flag, and current effects.
+  granted tool names, stale-job flag, and current effects. It changes nothing, and it
+  is audited like any other call.
 - `save_brief(text: str)` writes a versioned brief in PostgreSQL. Required headings
   must appear on separate lines; Markdown heading prefixes are accepted. Content
   usefulness is not mechanically graded.
@@ -75,9 +78,12 @@ revision, timestamp, permission grant, or idempotency key. Credentials remain in
 host process. The sandbox retains filesystem/shell/memory access with networking
 disabled and no host Docker socket or connector credentials mounted.
 
-The executor rechecks job state, goal activity, current revision, action permission,
-meeting deadline, and (for notifications) quiet hours. Unknown action types are
-rejected. Learned memory and event text cannot change these grants.
+Every tool call enters the same executor, `control.invoke_tool`. It rechecks job
+state, goal activity, current revision, the tool's grant, per-tool validation, the
+idempotency key, the meeting deadline, and (for notifications) quiet hours, in that
+order. A tool with no grant is denied `denied_permission`; a registered tool the host
+cannot run is denied `denied_unsupported_tool`. Learned memory and event text cannot
+change these grants.
 Quiet hours are currently fixed at 18:00–08:00 Asia/Singapore. Notifications during
 that interval are suppressed and logged, not rescheduled. Timing uses PostgreSQL's
 clock in normal operation; the executor accepts a trusted test-clock override that
@@ -85,12 +91,14 @@ is never exposed in the tool schema.
 
 ## Persistence and recovery
 
-`agent_goals` holds operator intent and grants; `agent_events` records delivery and
-wake decisions; `agent_event_jobs` binds queued work to a goal revision.
-`agent_effects` holds briefs and the local notification outbox; `agent_action_attempts`
-records accepted, denied, suppressed, and duplicate execution requests.
+`agent_goals` holds operator intent; `agent_grants` holds one row per allowed tool,
+scoped to a goal or to every goal; `agent_events` records delivery and wake decisions;
+`agent_event_jobs` binds queued work to a goal revision. `agent_effects` holds briefs
+and the local notification outbox; `agent_action_attempts` records accepted, denied,
+suppressed, duplicate, and read requests, each with the tool name and its arguments.
 
-The server derives effect identity from `(goal_id, revision, action_kind)`.
+The server derives effect identity from `(goal_id, revision, tool)`, and appends a
+hash of the arguments for a tool whose registry entry sets `dedupe = "arguments"`.
 The first accepted effect wins. A retry with different prose returns the original
 effect ID; it does not overwrite a brief or deliver another notification. Use a new
 calendar revision for a new update. Effects and their audit record commit together.
@@ -110,9 +118,10 @@ artifact/recall checks. `activity` prints private content; do not share it indis
 ## Verification and research scope
 
 The integration gate covers event deduplication/coalescing, concurrent delivery,
-actual SDK tool invocation, permission denial, quiet hours, stale execution,
-notification ordering, concurrent duplicate actions, pausing, and process-crash
-recovery after a committed notification. These tests use PostgreSQL and an injected
+actual SDK tool invocation, missing and global grants, read auditing, quiet hours,
+stale execution, notification ordering, concurrent duplicate actions, pausing,
+process-crash recovery after a committed notification, and the one-off migration of a
+database that still carried `allow_notify`. These tests use PostgreSQL and an injected
 runner without paid model calls.
 
 The CLI integration journey creates a goal, submits a calendar event and its

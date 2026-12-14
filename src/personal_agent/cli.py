@@ -43,6 +43,13 @@ def parser() -> argparse.ArgumentParser:
     goal.add_argument(
         "--notify", action="store_true", help="Allow local notification outbox entries"
     )
+    permit = commands.add_parser("grant", help="Allow a registered tool for a goal or every goal")
+    permit.add_argument("tool")
+    scope = permit.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--goal", dest="goal_id", help="Allow the tool for this goal only")
+    scope.add_argument(
+        "--global", action="store_true", dest="every_goal", help="Allow the tool for every goal"
+    )
     pause = commands.add_parser("pause-goal", help="Disable actions and future wakes for a goal")
     pause.add_argument("goal_id")
     event = commands.add_parser(
@@ -70,6 +77,16 @@ async def execute(args: argparse.Namespace) -> None:
                     engine, args.resource_id, args.instructions, args.headings, args.notify
                 )
             )
+        elif args.command == "grant":
+            registered = {spec.name for spec in load_registry(settings.tools_path).specs}
+            if args.tool not in registered:
+                raise ValueError(
+                    f"Unknown tool {args.tool!r}; registered tools: {sorted(registered)}"
+                )
+            grant_id = await control.grant(
+                engine, args.tool, None if args.every_goal else args.goal_id
+            )
+            print(json.dumps({"grant_id": grant_id, "tool": args.tool}))
         elif args.command == "pause-goal":
             await control.pause_goal(engine, args.goal_id)
             print("Goal paused")

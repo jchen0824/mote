@@ -8,16 +8,24 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from agents.tool_context import ToolContext
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control
-from personal_agent.runtime import event_tools
+from personal_agent.runtime import build_tools
 from personal_agent.store import list_jobs
+from personal_agent.tools import BUILTIN_SPECS, DEFAULT_TOOLS, ToolSpec
 from personal_agent.worker import run_once
 
 DAY = datetime(2030, 1, 1, 2, tzinfo=UTC)  # 10:00 Singapore, before test deadline.
 BRIEF = "Status\nMaterials pending.\nOwner\nNot specified."
+READ_GOAL = BUILTIN_SPECS["read_goal"]
+SAVE_BRIEF = BUILTIN_SPECS["save_brief"]
+NOTIFY = BUILTIN_SPECS["notify"]
+# A registered tool with no grant and no local implementation.
+SEND_EMAIL = ToolSpec("send_email", "mail", "mcp_stdio", "external", "always", "goal", "arguments")
+# A read-only tool whose config asks for a grant, unlike read_goal.
+READ_INBOX = ToolSpec("read_inbox", "mail", "mcp_stdio", "none", "never", "goal", "revision")
 
 
 def event(key="changed", revision=1, **overrides):
@@ -46,12 +54,27 @@ async def setup(engine, notify=True):
     [
         {"starts_at": "2030-01-01T12:00:00"},
         {"revision": None},
-        {"allow_notify": True},
+        {"notify": True},
     ],
 )
 def test_event_contract_rejects_ambiguous_or_invented_fields(payload):
     with pytest.raises(ValidationError):
         event(**payload)
+
+
+def test_idempotency_key_follows_the_tool_dedupe_policy():
+    first = {"text": "Status\nReady", "to": "ops"}
+    second = {"to": "ops", "text": "Status\nReady"}
+    changed = {"text": "Status\nMoved", "to": "ops"}
+    key = control.idempotency_key
+    # Built-ins keep one effect per revision, whatever the retry says.
+    assert key("goal-1", 2, SAVE_BRIEF, first) == "goal-1:2:save_brief"
+    assert key("goal-1", 2, SAVE_BRIEF, changed) == key("goal-1", 2, SAVE_BRIEF, first)
+    # Argument dedupe ignores key order and separates genuinely different calls.
+    assert key("goal-1", 2, SEND_EMAIL, first) == key("goal-1", 2, SEND_EMAIL, second)
+    assert key("goal-1", 2, SEND_EMAIL, changed) != key("goal-1", 2, SEND_EMAIL, first)
+    assert key("goal-1", 3, SEND_EMAIL, first) != key("goal-1", 2, SEND_EMAIL, first)
+    assert key("goal-1", 2, SEND_EMAIL, first).startswith("goal-1:2:send_email:")
 
 
 @pytest.mark.integration
@@ -102,7 +125,7 @@ def test_typed_sdk_tools_bind_identity_and_use_trusted_gateway(database):
             goal, job_id = await setup(engine)
 
             async def runner(job):
-                tools = {tool.name: tool for tool in await event_tools(engine, job["id"])}
+                tools = {t.name: t for t in await build_tools(DEFAULT_TOOLS, engine, job["id"])}
                 assert set(tools) == {"read_goal", "save_brief", "notify"}
                 assert set(tools["save_brief"].params_json_schema["properties"]) == {"text"}
 
@@ -114,7 +137,7 @@ def test_typed_sdk_tools_bind_identity_and_use_trusted_gateway(database):
                     return await tools[name].on_invoke_tool(context, raw)
 
                 state = await invoke("read_goal", {})
-                assert state["id"] == goal
+                assert state["id"] == goal and state["grants"] == ["notify"]
                 result = await invoke("save_brief", {"text": BRIEF})
                 assert result["outcome"] == "accepted"
                 duplicate = await invoke("save_brief", {"text": BRIEF + "\nChanged during retry"})
@@ -122,13 +145,23 @@ def test_typed_sdk_tools_bind_identity_and_use_trusted_gateway(database):
                 return "saved"
 
             assert await run_once(engine, runner)
-            assert (await control.execute_action(engine, job_id, "notify", "late"))[
+            assert (await control.invoke_tool(engine, job_id, NOTIFY, {"text": "late"}))[
                 "outcome"
             ] == "denied_inactive_job"
-            assert await event_tools(engine, "unbound") == []
+            assert await build_tools(DEFAULT_TOOLS, engine, "unbound") == []
             state = await control.inspect_state(engine)
-            assert len(state["agent_effects"]) == 1
-            assert len(state["agent_action_attempts"]) == 3
+            # The retry keeps the first brief; the changed text never reaches the effect.
+            assert [e["arguments"] for e in state["agent_effects"]] == [{"text": BRIEF}]
+            # read_goal, save_brief, its retry, and the late notify are all audited.
+            attempts = state["agent_action_attempts"]
+            assert sorted((a["tool"], a["outcome"]) for a in attempts) == [
+                ("notify", "denied_inactive_job"),
+                ("read_goal", "read"),
+                ("save_brief", "accepted"),
+                ("save_brief", "duplicate"),
+            ]
+            read = next(a for a in attempts if a["tool"] == "read_goal")
+            assert read["arguments"] == {} and read["result"]["id"] == goal
         finally:
             await engine.dispose()
 
@@ -143,49 +176,115 @@ def test_permissions_deadlines_quiet_hours_and_pause(database):
             goal, job_id = await setup(engine, notify=False)
 
             async def runner(job):
-                async def action(kind, text=BRIEF, at=DAY):
-                    return (await control.execute_action(engine, job["id"], kind, text, now=at))[
-                        "outcome"
-                    ]
-
-                assert await action("send_email") == "denied_permission"
-                assert await action("notify") == "denied_permission"
-                assert await action("save_brief", "invented headings") == "denied_headings"
-                assert await action("save_brief", " ") == "denied_invalid_text"
-                assert await action("save_brief", at=DAY + timedelta(days=3)) == "denied_deadline"
-                assert await action("save_brief") == "accepted"
-                # This update is a trusted operator change, never an agent tool.
-                async with engine.begin() as connection:
-                    await connection.execute(
-                        update(control.goals)
-                        .where(control.goals.c.id == goal)
-                        .values(allow_notify=True)
+                async def action(spec, text=BRIEF, at=DAY):
+                    result = await control.invoke_tool(
+                        engine, job["id"], spec, {"text": text}, now=at
                     )
+                    return result["outcome"]
+
+                assert await action(SEND_EMAIL) == "denied_permission"
+                assert await action(NOTIFY) == "denied_permission"
+                # A read-only tool that asks for a grant is refused the read itself.
+                assert await control.invoke_tool(engine, job["id"], READ_INBOX, {}) == {}
+                assert await action(SAVE_BRIEF, "invented headings") == "denied_headings"
+                assert await action(SAVE_BRIEF, " ") == "denied_invalid_text"
+                assert await action(SAVE_BRIEF, at=DAY + timedelta(days=3)) == "denied_deadline"
+                assert await action(SAVE_BRIEF) == "accepted"
+                # This grant is a trusted operator change, never an agent tool.
+                await control.grant(engine, "notify", goal)
                 assert (
-                    await action("notify", at=DAY.replace(hour=10)) == "suppressed_quiet_hours"
+                    await action(NOTIFY, at=DAY.replace(hour=10)) == "suppressed_quiet_hours"
                 )  # 18:00
                 assert (
-                    await action("notify", at=DAY.replace(hour=23) - timedelta(days=1))
+                    await action(NOTIFY, at=DAY.replace(hour=23) - timedelta(days=1))
                     == "suppressed_quiet_hours"
                 )  # 07:00
                 assert (
-                    await action("notify", "Brief ready", DAY.replace(hour=0)) == "accepted"
+                    await action(NOTIFY, "Brief ready", DAY.replace(hour=0)) == "accepted"
                 )  # 08:00
-                assert await action("notify", "Retry with new wording") == "duplicate"
+                assert await action(NOTIFY, "Retry with new wording") == "duplicate"
+                # A granted tool the host cannot run is refused, not silently recorded.
+                await control.grant(engine, "send_email", None)
+                assert await action(SEND_EMAIL) == "denied_unsupported_tool"
                 await control.pause_goal(engine, goal)
-                assert await action("save_brief") == "denied_paused"
+                assert await action(SAVE_BRIEF) == "denied_paused"
                 return "done"
 
             await run_once(engine, runner)
             assert (await control.ingest(engine, goal, event("paused", 2)))[
                 "decision"
             ] == "ignored_paused"
-            assert (await control.execute_action(engine, "invented-job", "notify", "x"))[
+            assert (await control.invoke_tool(engine, "invented-job", NOTIFY, {"text": "x"}))[
                 "outcome"
             ] == "denied_unbound_job"
             state = await control.inspect_state(engine)
             assert len(state["agent_effects"]) == 2
-            assert {e["kind"] for e in state["agent_effects"]} == {"save_brief", "notify"}
+            assert {e["tool"] for e in state["agent_effects"]} == {"save_brief", "notify"}
+            [read] = [a for a in state["agent_action_attempts"] if a["tool"] == "read_inbox"]
+            assert read["outcome"] == "denied_permission" and read["result"] is None
+            denied = [a for a in state["agent_action_attempts"] if a["tool"] == "send_email"]
+            assert sorted(a["outcome"] for a in denied) == [
+                "denied_permission",
+                "denied_unsupported_tool",
+            ]
+            assert all(a["effect_id"] is None for a in denied)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_a_global_grant_covers_every_goal(database):
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            first = await control.create_goal(engine, "meeting-1", "First", ["Status", "Owner"])
+            second = await control.create_goal(engine, "meeting-2", "Second", ["Status", "Owner"])
+            jobs = {
+                (await control.ingest(engine, first, event()))["job_id"]: first,
+                (await control.ingest(engine, second, event("second", resource_id="meeting-2")))[
+                    "job_id"
+                ]: second,
+            }
+            only_first = await control.grant(engine, "notify", first)
+            assert await control.grant(engine, "notify", first) == only_first
+            with pytest.raises(ValueError, match="Unknown goal"):
+                await control.grant(engine, "notify", "invented-goal")
+
+            async def runner(job):
+                goal = jobs[job["id"]]
+
+                async def action(spec, text=BRIEF):
+                    result = await control.invoke_tool(
+                        engine, job["id"], spec, {"text": text}, now=DAY
+                    )
+                    return result["outcome"]
+
+                assert await action(SAVE_BRIEF) == "accepted"
+                if goal == first:
+                    assert await action(NOTIFY, "Brief ready") == "accepted"
+                else:
+                    # The first goal's grant does not reach this one.
+                    assert await action(NOTIFY, "Brief ready") == "denied_permission"
+                    everywhere = await control.grant(engine, "notify", None)
+                    assert everywhere != only_first
+                    assert await control.grant(engine, "notify", None) == everywhere
+                    assert await action(NOTIFY, "Brief ready") == "accepted"
+                return "done"
+
+            assert await run_once(engine, runner)
+            assert await run_once(engine, runner)
+            state = await control.inspect_state(engine)
+            assert sorted(g["goal_id"] or "every goal" for g in state["agent_grants"]) == sorted(
+                [first, "every goal"]
+            )
+            assert {(e["goal_id"], e["tool"]) for e in state["agent_effects"]} == {
+                (first, "save_brief"),
+                (first, "notify"),
+                (second, "save_brief"),
+                (second, "notify"),
+            }
         finally:
             await engine.dispose()
 
@@ -205,17 +304,21 @@ def test_new_event_during_run_denies_stale_effects_and_schedules_successor(datab
                     assert new["job_id"] != first_job
                     assert (await control.read_goal(engine, first_job))["stale"]
                     assert (
-                        await control.execute_action(
-                            engine, first_job, "save_brief", BRIEF, now=DAY
+                        await control.invoke_tool(
+                            engine, first_job, SAVE_BRIEF, {"text": BRIEF}, now=DAY
                         )
                     )["outcome"] == "denied_stale"
                 else:
                     assert (
-                        await control.execute_action(engine, job["id"], "notify", "ready", now=DAY)
+                        await control.invoke_tool(
+                            engine, job["id"], NOTIFY, {"text": "ready"}, now=DAY
+                        )
                     )["outcome"] == "denied_missing_brief"
                     results = await asyncio.gather(
                         *(
-                            control.execute_action(engine, job["id"], "save_brief", BRIEF, now=DAY)
+                            control.invoke_tool(
+                                engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, now=DAY
+                            )
                             for _ in range(2)
                         )
                     )
@@ -250,14 +353,17 @@ def test_crash_after_committed_effect_does_not_duplicate_notification(database):
 import asyncio, os
 from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import create_async_engine
-from personal_agent.control import execute_action
+from personal_agent.control import invoke_tool
+from personal_agent.tools import BUILTIN_SPECS
 from personal_agent.worker import run_once
 engine = create_async_engine(os.environ["TEST_DATABASE_URL"])
 async def crash(job):
     now = datetime(2030, 1, 1, 2, tzinfo=UTC)
     brief = "Status\\nPending\\nOwner\\nUnknown"
-    await execute_action(engine, job["id"], "save_brief", brief, now=now)
-    result = await execute_action(engine, job["id"], "notify", "Ready", now=now)
+    await invoke_tool(engine, job["id"], BUILTIN_SPECS["save_brief"], {"text": brief}, now=now)
+    result = await invoke_tool(
+        engine, job["id"], BUILTIN_SPECS["notify"], {"text": "Ready"}, now=now
+    )
     assert result["outcome"] == "accepted"
     os._exit(23)
 asyncio.run(run_once(engine, crash))
@@ -275,11 +381,13 @@ asyncio.run(run_once(engine, crash))
 
             async def runner(job):
                 assert (
-                    await control.execute_action(engine, job["id"], "save_brief", BRIEF, now=DAY)
+                    await control.invoke_tool(
+                        engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, now=DAY
+                    )
                 )["outcome"] == "duplicate"
                 assert (
-                    await control.execute_action(
-                        engine, job["id"], "notify", "Different retry text", now=DAY
+                    await control.invoke_tool(
+                        engine, job["id"], NOTIFY, {"text": "Different retry text"}, now=DAY
                     )
                 )["outcome"] == "duplicate"
                 return "recovered"
@@ -333,7 +441,7 @@ def test_event_and_effect_transactions_roll_back_if_audit_write_fails(database):
                 )
 
             async def runner(job):
-                await control.execute_action(engine, job["id"], "save_brief", BRIEF, now=DAY)
+                await control.invoke_tool(engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, now=DAY)
                 return "unexpected"
 
             with pytest.raises(DBAPIError):

@@ -5,8 +5,10 @@ credentials or a caller-supplied goal identity. Effects here are local DB record
 """
 
 import json
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
-from typing import Literal
+from hashlib import sha256
+from typing import Literal, NamedTuple
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -14,23 +16,27 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import (
     Boolean,
     Column,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Integer,
     MetaData,
+    RowMapping,
     String,
     Table,
     Text,
     UniqueConstraint,
     func,
     insert,
+    or_,
     select,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .store import jobs
+from .tools import ToolSpec
 
 metadata = MetaData()
 goals = Table(
@@ -40,10 +46,19 @@ goals = Table(
     Column("resource_id", String, nullable=False),
     Column("instructions", Text, nullable=False),
     Column("headings", JSONB, nullable=False),
-    Column("allow_notify", Boolean, nullable=False),
     Column("active", Boolean, nullable=False, default=True),
     Column("revision", Integer, nullable=False, default=0),
     Column("starts_at", DateTime(timezone=True)),
+)
+grants = Table(
+    "agent_grants",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("tool", String, nullable=False),
+    # A NULL goal is a grant for every goal; the operator writes both kinds.
+    Column("goal_id", String, ForeignKey(goals.c.id)),
+    Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    UniqueConstraint("tool", "goal_id", postgresql_nulls_not_distinct=True),
 )
 bindings = Table(
     "agent_event_jobs",
@@ -70,23 +85,30 @@ effects = Table(
     Column("id", String, primary_key=True),
     Column("goal_id", String, ForeignKey(goals.c.id), nullable=False),
     Column("revision", Integer, nullable=False),
-    Column("kind", String, nullable=False),
+    Column("tool", String, nullable=False),
     Column("job_id", String, ForeignKey(jobs.c.id), nullable=False),
-    Column("text", Text, nullable=False),
+    Column("arguments", JSONB, nullable=False),
+    # Local built-ins have no separate return value; an external call will record one.
+    Column("result", JSONB),
+    Column("idempotency_key", String, nullable=False, unique=True),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
-    UniqueConstraint("goal_id", "revision", "kind"),
 )
 attempts = Table(
     "agent_action_attempts",
     metadata,
     Column("id", String, primary_key=True),
     Column("job_id", String, nullable=False),
-    Column("kind", String, nullable=False),
-    Column("text", Text, nullable=False),
+    Column("tool", String, nullable=False),
+    Column("arguments", JSONB, nullable=False),
+    Column("result", JSONB),
     Column("outcome", String, nullable=False),
     Column("effect_id", String, ForeignKey(effects.c.id)),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
 )
+
+MAX_TEXT = 8000
+QUIET_HOURS = "18:00–08:00 Asia/Singapore; suppressed notifications are not deferred"
+SINGAPORE = ZoneInfo("Asia/Singapore")
 
 
 class EventInput(BaseModel):
@@ -96,7 +118,7 @@ class EventInput(BaseModel):
     resource_id: str = Field(min_length=1, max_length=200)
     revision: int | None = Field(default=None, ge=1)
     starts_at: datetime | None = None
-    text: str = Field(default="", max_length=8000)
+    text: str = Field(default="", max_length=MAX_TEXT)
 
     @model_validator(mode="after")
     def valid_calendar(self) -> "EventInput":
@@ -119,7 +141,7 @@ async def create_goal(
     resource_id: str,
     instructions: str,
     headings: list[str],
-    allow_notify: bool = False,
+    notify: bool = False,
 ) -> str:
     if not resource_id.strip() or len(resource_id) > 200 or not instructions.strip():
         raise ValueError("Provide a resource ID and standing instructions")
@@ -133,10 +155,32 @@ async def create_goal(
                 resource_id=resource_id,
                 instructions=instructions,
                 headings=headings,
-                allow_notify=allow_notify,
             )
         )
+        if notify:
+            await connection.execute(
+                insert(grants).values(id=str(uuid4()), tool="notify", goal_id=goal_id)
+            )
     return goal_id
+
+
+async def grant(engine: AsyncEngine, tool: str, goal_id: str | None) -> str:
+    """Allow one tool for one goal, or for every goal when goal_id is None."""
+    async with engine.begin() as connection:
+        if goal_id is not None and not await connection.scalar(
+            select(goals.c.id).where(goals.c.id == goal_id)
+        ):
+            raise ValueError("Unknown goal")
+        existing = await connection.scalar(
+            select(grants.c.id).where(
+                grants.c.tool == tool, grants.c.goal_id.is_not_distinct_from(goal_id)
+            )
+        )
+        if existing:
+            return str(existing)
+        grant_id = str(uuid4())
+        await connection.execute(insert(grants).values(id=grant_id, tool=tool, goal_id=goal_id))
+        return grant_id
 
 
 async def pause_goal(engine: AsyncEngine, goal_id: str) -> None:
@@ -152,7 +196,7 @@ def task_prompt(goal: dict[str, object], event: EventInput) -> str:
     return (
         "A trusted calendar event triggered this standing goal. Call read_goal first. "
         "Use save_brief to persist a concise meeting brief with the requested headings. "
-        "If notifications are allowed, call notify after saving. Tool outcomes are authoritative; "
+        "If notify is in grants, call notify after saving. Tool outcomes are authoritative; "
         "a workspace file or final answer is not a saved brief or notification. "
         "If stale, paused, or past the deadline, take no action. "
         "Never invent missing meeting facts. "
@@ -269,152 +313,263 @@ async def ingest(engine: AsyncEngine, goal_id: str, event: EventInput) -> dict[s
         return {"event_id": event_id, "decision": decision, "job_id": job_id, "duplicate": False}
 
 
-async def read_goal(engine: AsyncEngine, job_id: str) -> dict[str, object] | None:
-    async with engine.connect() as connection:
-        row = (
-            (
-                await connection.execute(
-                    select(goals, bindings.c.revision.label("job_revision"))
-                    .join(bindings)
-                    .where(
-                        bindings.c.job_id == job_id,
-                    )
+async def _goal_state(connection: AsyncConnection, job_id: str) -> dict[str, object] | None:
+    row = (
+        (
+            await connection.execute(
+                select(goals, bindings.c.revision.label("job_revision"))
+                .join(bindings)
+                .where(
+                    bindings.c.job_id == job_id,
                 )
             )
-            .mappings()
-            .one_or_none()
         )
-        if row is None:
-            return None
-        result = dict(row)
-        result["starts_at"] = row["starts_at"].isoformat() if row["starts_at"] else None
-        result["stale"] = row["revision"] != row["job_revision"]
-        result["quiet_hours"] = (
-            "18:00–08:00 Asia/Singapore; suppressed notifications are not deferred"
-        )
-        result["effects"] = [
-            dict(r)
-            for r in (
-                await connection.execute(
-                    select(
-                        effects.c.kind,
-                        effects.c.text,
-                        effects.c.revision,
-                    ).where(effects.c.goal_id == row["id"], effects.c.revision == row["revision"])
-                )
-            ).mappings()
-        ]
-        return result
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        return None
+    result = dict(row)
+    result["starts_at"] = row["starts_at"].isoformat() if row["starts_at"] else None
+    result["stale"] = row["revision"] != row["job_revision"]
+    result["quiet_hours"] = QUIET_HOURS
+    granted = await connection.scalars(
+        select(grants.c.tool).where(or_(grants.c.goal_id == row["id"], grants.c.goal_id.is_(None)))
+    )
+    result["grants"] = sorted(set(granted))
+    result["effects"] = [
+        dict(r)
+        for r in (
+            await connection.execute(
+                select(
+                    effects.c.tool,
+                    effects.c.arguments,
+                    effects.c.revision,
+                ).where(effects.c.goal_id == row["id"], effects.c.revision == row["revision"])
+            )
+        ).mappings()
+    ]
+    return result
 
 
-async def execute_action(
+async def read_goal(engine: AsyncEngine, job_id: str) -> dict[str, object] | None:
+    async with engine.connect() as connection:
+        return await _goal_state(connection, job_id)
+
+
+def idempotency_key(
+    goal_id: str, revision: int, spec: ToolSpec, arguments: Mapping[str, object]
+) -> str:
+    """Derive effect identity on the host. The model cannot choose or replay it."""
+    key = f"{goal_id}:{revision}:{spec.name}"
+    if spec.dedupe == "revision":
+        return key
+    canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+    return f"{key}:{sha256(canonical.encode()).hexdigest()}"
+
+
+class Decision(NamedTuple):
+    outcome: str
+    effect_id: str | None = None
+    result: dict[str, object] | None = None
+
+
+# The goal row the executor locked for the length of one call.
+Goal = RowMapping
+Validator = Callable[[Mapping[str, object]], str | None]
+Policy = Callable[[AsyncConnection, Goal, Mapping[str, object], datetime], Awaitable[str | None]]
+
+
+def _usable_text(arguments: Mapping[str, object]) -> str | None:
+    text = arguments.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+        return "denied_invalid_text"
+    return None
+
+
+async def _before_deadline(
+    connection: AsyncConnection,
+    goal: Goal,
+    arguments: Mapping[str, object],
+    now: datetime,
+) -> str | None:
+    starts_at = goal["starts_at"]
+    if not isinstance(starts_at, datetime) or now >= starts_at:
+        return "denied_deadline"
+    return None
+
+
+async def _waking_hours(
+    connection: AsyncConnection,
+    goal: Goal,
+    arguments: Mapping[str, object],
+    now: datetime,
+) -> str | None:
+    if not 8 <= now.astimezone(SINGAPORE).hour < 18:
+        return "suppressed_quiet_hours"
+    return None
+
+
+async def _requested_headings(
+    connection: AsyncConnection,
+    goal: Goal,
+    arguments: Mapping[str, object],
+    now: datetime,
+) -> str | None:
+    lines = {line.strip().lstrip("#").strip() for line in str(arguments["text"]).splitlines()}
+    if any(heading not in lines for heading in goal["headings"]):
+        return "denied_headings"
+    return None
+
+
+async def _saved_brief(
+    connection: AsyncConnection,
+    goal: Goal,
+    arguments: Mapping[str, object],
+    now: datetime,
+) -> str | None:
+    saved = await connection.scalar(
+        select(effects.c.id).where(
+            effects.c.goal_id == goal["id"],
+            effects.c.revision == goal["revision"],
+            effects.c.tool == "save_brief",
+        )
+    )
+    return None if saved else "denied_missing_brief"
+
+
+# Per-tool checks, in the order the executor applies them. Validators run before
+# deduplication so a retry cannot smuggle new text past the first accepted effect.
+VALIDATORS: dict[str, Validator] = {"save_brief": _usable_text, "notify": _usable_text}
+POLICIES: dict[str, tuple[Policy, ...]] = {
+    "save_brief": (_before_deadline, _requested_headings),
+    "notify": (_before_deadline, _waking_hours, _saved_brief),
+}
+
+
+async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str) -> bool:
+    if spec.grant == "none":
+        return True
+    scopes: list[ColumnElement[bool]] = [grants.c.goal_id.is_(None)]
+    if spec.grant == "goal":
+        scopes.append(grants.c.goal_id == goal_id)
+    return bool(
+        await connection.scalar(
+            select(grants.c.id).where(grants.c.tool == spec.name, or_(*scopes)).limit(1)
+        )
+    )
+
+
+async def _decide(
+    connection: AsyncConnection,
+    job_id: str,
+    spec: ToolSpec,
+    arguments: Mapping[str, object],
+    now: datetime | None,
+) -> Decision:
+    binding = (
+        (await connection.execute(select(bindings).where(bindings.c.job_id == job_id)))
+        .mappings()
+        .one_or_none()
+    )
+    if binding is None:
+        return Decision("denied_unbound_job")
+    if spec.effect == "none":
+        if not await _granted(connection, spec, binding["goal_id"]):
+            return Decision("denied_permission")
+        # A read reports stale, paused or inactive state instead of being denied it.
+        return Decision("read", result=await _goal_state(connection, job_id))
+    goal = (
+        (
+            await connection.execute(
+                select(goals).where(goals.c.id == binding["goal_id"]).with_for_update()
+            )
+        )
+        .mappings()
+        .one()
+    )
+    status = await connection.scalar(select(jobs.c.status).where(jobs.c.id == job_id))
+    at = now or await connection.scalar(select(func.clock_timestamp()))
+    if not isinstance(at, datetime) or at.tzinfo is None:
+        raise ValueError("Trusted clock must be timezone-aware")
+    if status != "running":
+        return Decision("denied_inactive_job")
+    if not goal["active"]:
+        return Decision("denied_paused")
+    if binding["revision"] != goal["revision"]:
+        return Decision("denied_stale")
+    if not await _granted(connection, spec, goal["id"]):
+        return Decision("denied_permission")
+    validator = VALIDATORS.get(spec.name)
+    if validator is not None and (invalid := validator(arguments)):
+        return Decision(invalid)
+    key = idempotency_key(goal["id"], goal["revision"], spec, arguments)
+    existing = (
+        (await connection.execute(select(effects).where(effects.c.idempotency_key == key)))
+        .mappings()
+        .one_or_none()
+    )
+    if existing is not None:
+        return Decision("duplicate", existing["id"], existing["result"])
+    for policy in POLICIES.get(spec.name, ()):
+        if refused := await policy(connection, goal, arguments, at):
+            return Decision(refused)
+    if spec.kind != "builtin":
+        # Only the local built-ins have an implementation; the registry records the rest.
+        return Decision("denied_unsupported_tool")
+    effect_id = str(uuid4())
+    await connection.execute(
+        insert(effects).values(
+            id=effect_id,
+            goal_id=goal["id"],
+            revision=goal["revision"],
+            tool=spec.name,
+            job_id=job_id,
+            arguments=arguments,
+            idempotency_key=key,
+        )
+    )
+    return Decision("accepted", effect_id)
+
+
+async def invoke_tool(
     engine: AsyncEngine,
     job_id: str,
-    kind: str,
-    text: str,
+    spec: ToolSpec,
+    arguments: dict[str, object],
     *,
     now: datetime | None = None,
 ) -> dict[str, object]:
-    """Authorize and apply a local effect in the same transaction as its audit record.
+    """Authorize and apply one tool call in the same transaction as its audit record.
 
-    The server derives the idempotency key (goal, revision, kind). A retry with changed
-    text returns the original effect, so repeated model work cannot redeliver it.
+    Every call is audited, read-only tools included. The server derives the idempotency
+    key from the goal, revision and tool, so a retry with changed arguments returns the
+    original effect instead of redelivering it.
     """
     async with engine.begin() as connection:
-        binding = (
-            (await connection.execute(select(bindings).where(bindings.c.job_id == job_id)))
-            .mappings()
-            .one_or_none()
-        )
-        effect_id = None
-        outcome = "denied_unbound_job"
-        if binding is not None:
-            goal = (
-                (
-                    await connection.execute(
-                        select(goals).where(goals.c.id == binding["goal_id"]).with_for_update()
-                    )
-                )
-                .mappings()
-                .one()
-            )
-            status = await connection.scalar(select(jobs.c.status).where(jobs.c.id == job_id))
-            now = now or await connection.scalar(select(func.clock_timestamp()))
-            assert now is not None
-            if now.tzinfo is None:
-                raise ValueError("Trusted clock must be timezone-aware")
-            existing = (
-                (
-                    await connection.execute(
-                        select(effects).where(
-                            effects.c.goal_id == goal["id"],
-                            effects.c.revision == binding["revision"],
-                            effects.c.kind == kind,
-                        )
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if status != "running":
-                outcome = "denied_inactive_job"
-            elif not goal["active"]:
-                outcome = "denied_paused"
-            elif binding["revision"] != goal["revision"]:
-                outcome = "denied_stale"
-            elif kind not in {"save_brief", "notify"} or (
-                kind == "notify" and not goal["allow_notify"]
-            ):
-                outcome = "denied_permission"
-            elif not text.strip() or len(text) > 8000:
-                outcome = "denied_invalid_text"
-            elif existing is not None:
-                outcome, effect_id = "duplicate", existing["id"]
-            elif goal["starts_at"] is None or now >= goal["starts_at"]:
-                outcome = "denied_deadline"
-            elif kind == "notify" and not 8 <= now.astimezone(ZoneInfo("Asia/Singapore")).hour < 18:
-                outcome = "suppressed_quiet_hours"
-            elif kind == "save_brief" and any(
-                h not in {line.strip().lstrip("#").strip() for line in text.splitlines()}
-                for h in goal["headings"]
-            ):
-                outcome = "denied_headings"
-            elif kind == "notify" and not await connection.scalar(
-                select(effects.c.id).where(
-                    effects.c.goal_id == goal["id"],
-                    effects.c.revision == goal["revision"],
-                    effects.c.kind == "save_brief",
-                )
-            ):
-                outcome = "denied_missing_brief"
-            else:
-                outcome, effect_id = "accepted", str(uuid4())
-                await connection.execute(
-                    insert(effects).values(
-                        id=effect_id,
-                        goal_id=goal["id"],
-                        revision=goal["revision"],
-                        kind=kind,
-                        job_id=job_id,
-                        text=text,
-                    )
-                )
+        decision = await _decide(connection, job_id, spec, arguments, now)
         await connection.execute(
             insert(attempts).values(
                 id=str(uuid4()),
                 job_id=job_id,
-                kind=kind,
-                text=text[:8000],
-                outcome=outcome,
-                effect_id=effect_id,
+                tool=spec.name,
+                arguments={
+                    name: value[:MAX_TEXT] if isinstance(value, str) else value
+                    for name, value in arguments.items()
+                },
+                result=decision.result,
+                outcome=decision.outcome,
+                effect_id=decision.effect_id,
             )
         )
-        return {"outcome": outcome, "effect_id": effect_id}
+        if spec.effect == "none":
+            return decision.result or {}
+        return {"outcome": decision.outcome, "effect_id": decision.effect_id}
 
 
 async def inspect_state(engine: AsyncEngine) -> dict[str, list[dict[str, object]]]:
     async with engine.connect() as connection:
         return {
             table.name: [dict(row) for row in (await connection.execute(select(table))).mappings()]
-            for table in (goals, events, bindings, effects, attempts)
+            for table in (goals, grants, events, bindings, effects, attempts)
         }
