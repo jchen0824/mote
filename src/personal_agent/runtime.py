@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from . import control
 from .config import Settings
 from .models import Job
+from .tools import NO_TOOLS, ToolConfigError, ToolRegistry
 
 
 def save_state(path: Path, state: BaseModel) -> None:
@@ -39,12 +40,17 @@ class SandboxRunner:
         settings: Settings,
         engine: AsyncEngine,
         output_type: type[BaseModel] | None = None,
-        enable_event_tools: bool = False,
+        tools: ToolRegistry = NO_TOOLS,
     ):
+        # Phase 1 resolves the registry but still runs only the built-in tools, so an
+        # unsupported provider fails the worker at startup instead of mid-job.
+        unsupported = [spec.kind for spec in tools.specs if spec.kind != "builtin"]
+        if unsupported:
+            raise ToolConfigError(f"{unsupported[0]} providers are not supported yet")
         self.settings = settings
         self.engine = engine
         self.output_type = output_type
-        self.enable_event_tools = enable_event_tools
+        self.tools = tools
 
     async def __call__(self, job: Job) -> str:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
@@ -74,9 +80,7 @@ class SandboxRunner:
                 name="Personal assistant",
                 model=self.settings.model,
                 output_type=self.output_type,
-                tools=(await event_tools(self.engine, job["id"]))
-                if self.enable_event_tools
-                else [],
+                tools=await build_tools(self.tools, self.engine, job["id"]),
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
                     "Use persistent memory for user preferences and lessons. "
@@ -122,6 +126,14 @@ class SandboxRunner:
                 save_state(state_path, sandbox.state)
         finally:
             docker.close()
+
+
+async def build_tools(registry: ToolRegistry, engine: AsyncEngine, job_id: str) -> list[Tool]:
+    """Give the agent the registered built-in tools, built by the host for this job."""
+    names = {spec.name for spec in registry.specs if spec.kind == "builtin"}
+    if not names:
+        return []
+    return [tool for tool in await event_tools(engine, job_id) if tool.name in names]
 
 
 async def event_tools(engine: AsyncEngine, job_id: str) -> list[Tool]:
