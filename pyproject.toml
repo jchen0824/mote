@@ -15,7 +15,7 @@ personal-agent-memory-eval = "personal_agent.evaluation.memory_cli:main"
 
 [project.optional-dependencies]
 eval = [
-    "hud==0.6.23",
+    "hud==0.6.24",
 ]
 
 [build-system]

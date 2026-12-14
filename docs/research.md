@@ -45,7 +45,7 @@ Start with these scenarios:
 HUD v6 supports custom harnesses, tasksets, repeated runs, multiple runtimes, and
 trace recording. A custom `Agent.__call__(run)` adapter can drive our Agents SDK
 runner, connect environment capabilities, record steps, and publish a final answer.
-The initial local bridge is tested against pinned HUD 0.6.23. It records trusted
+The initial local bridge is tested against pinned HUD 0.6.24. It records trusted
 driver events and grades the private ledger; remote capability transport remains
 future work.
 
@@ -114,7 +114,7 @@ Keep fixtures and deterministic graders runnable without a HUD account. Start wi
 local evaluation and direct model credentials. If adding HUD, disable trace uploads
 and CLI analytics by default for local runs using the documented controls
 `HUD_TELEMETRY_ENABLED=0` and `HUD_CLI_ANALYTICS_ENABLED=0`; store local traces in the
-ignored `eval-results/` directory via `HUD_TELEMETRY_LOCAL_DIR`. Local files remain
+ignored `eval-results/` directory via `HUD_TRACE_DIR`. Local files remain
 sensitive, and disabling HUD telemetry does not disable model-provider processing.
 Hosted traces require an intentional decision about what data is uploaded.
 
