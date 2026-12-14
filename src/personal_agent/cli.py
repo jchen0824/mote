@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from . import control
 from .config import Settings
 from .runtime import SandboxRunner
-from .store import enqueue, initialize, list_jobs, retry
+from .schema import migrate
+from .store import enqueue, list_jobs, retry
 from .tools import load_registry
 from .worker import run_once
 
@@ -26,7 +27,7 @@ def timestamp(value: str) -> datetime:
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="Persistent personal agent")
     commands = result.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="Create PostgreSQL tables")
+    commands.add_parser("init", help="Create or upgrade the PostgreSQL schema")
     add = commands.add_parser("enqueue", help="Schedule a task, or make it due now")
     add.add_argument("prompt")
     add.add_argument("--at", type=timestamp)
@@ -68,8 +69,7 @@ async def execute(args: argparse.Namespace) -> None:
     engine = create_async_engine(settings.database_url)
     try:
         if args.command == "init":
-            await initialize(engine)
-            await control.initialize(engine)
+            await migrate(engine)
             print("Database initialized")
         elif args.command == "goal":
             print(

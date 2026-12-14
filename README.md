@@ -71,18 +71,31 @@ the goal. Tools whose registry entry sets `grant = "none"`, such as `read_goal`,
 no grant. A call with no matching grant is denied as `denied_permission` and recorded
 in `agent_action_attempts`, which also records read-only calls.
 
-Databases created before grants existed keep `agent_goals.allow_notify`, and
-`personal-agent init` cannot alter an existing table. Upgrade such a database once
-with [the migration script](scripts/migrate_tool_grants.sql), which converts every
-`allow_notify` goal into a notify grant:
+Databases created before grants existed keep `agent_goals.allow_notify`. Run
+`uv run personal-agent init` to upgrade one: an existing database is stamped at the
+baseline revision and upgraded, which turns every `allow_notify` goal into a notify
+grant. Running it again changes nothing.
+
+## Schema migrations
+
+`personal-agent init` applies the Alembic revisions in
+[src/personal_agent/migrations](src/personal_agent/migrations), so it both creates a
+new database and upgrades an old one. Revision `0001` is the schema this project had
+before per-tool grants; `0002` adds `agent_grants` and the server-derived effect key.
+
+A database that already has Mote tables but no `alembic_version` table predates
+Alembic. `init` stamps it at `0001` and upgrades from there, and refuses with a clear
+error when its `agent_goals` table no longer matches that baseline. Stamping and
+upgrading share one transaction, so a refusal leaves the database untouched.
+
+Changing a table means adding a revision, not editing one that has shipped:
 
 ```sh
-# psql takes a plain PostgreSQL URL, so drop the +asyncpg driver from DATABASE_URL.
-psql postgresql://personal_agent:localdev@localhost:55432/personal_agent \
-  -f scripts/migrate_tool_grants.sql
+uv run alembic revision --autogenerate --rev-id 0003 -m "describe the change"
 ```
 
-Running it a second time changes nothing and says the database is already migrated.
+Autogenerate compares against `store.metadata` and `control.metadata` and ignores
+every other table, so the SDK's own session tables are never proposed for removal.
 
 ## Storage and recovery
 

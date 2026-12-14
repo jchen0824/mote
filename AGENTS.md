@@ -39,12 +39,38 @@ make check-hud                  # optional HUD integration; no hosted credential
 make docs-architecture          # regenerate diagrams with test PostgreSQL
 make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
+uv run alembic revision --autogenerate --rev-id 0003 -m 'describe the schema change'
 ```
 
 Database integration tests create a fresh database per test. Use a `/postgres`
 maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
 Ordinary CI needs no model key and must not make paid model calls.
+
+## Database migrations
+
+The schema lives in Alembic revisions under `src/personal_agent/migrations/versions`,
+shipped in the package. `store.py` and `control.py` describe the tables; the revisions
+create and change them. Every schema change goes through a revision: nobody edits
+tables by hand, with one-off SQL, or with `create_all`.
+
+1. Change the tables in `store.py` or `control.py`.
+2. Generate a revision against a database already at head, using the next number:
+   `DATABASE_URL=... uv run alembic revision --autogenerate --rev-id 0003 -m 'add x'`.
+3. Read and fix the generated file. Autogenerate misses renames and data moves, so
+   write those with `op.alter_column` and `op.execute`, and keep every constraint name.
+4. Apply it with `personal-agent init` (or `uv run alembic upgrade head`) and add an
+   integration test when existing rows must be rewritten.
+
+A revision that has merged is never edited; fix it with a new one. `personal-agent init`
+upgrades to head, and stamps a database created before Alembic at the baseline `0001`
+first (only when its `agent_goals` still has `allow_notify`); otherwise it refuses.
+
+Two checks enforce this. `scripts/check_conventions.py` (in `make check`) rejects
+`create_all`, `drop_all` and DDL strings in the package outside `migrations/`.
+`scripts/check_migrations.py` (in `make check-integration`, the required `integration`
+CI job) upgrades a fresh database to head and runs `alembic check`, which fails when
+the models and the revisions disagree.
 
 ## Skills
 
@@ -72,6 +98,9 @@ from Cursor's public `cursor/plugins` marketplace) through
 ## Architecture and enforced rules
 
 - `models.py`: shared typed job contract.
+- `schema.py` and `migrations/`: the schema is Alembic revisions applied by
+  `personal-agent init`, never `create_all`. Changing a table means adding a revision
+  under `src/personal_agent/migrations/versions`; a shipped revision is not edited.
 - `store.py`: PostgreSQL persistence; `worker.py`: scheduling and runner invocation.
   These modules and `models.py` cannot import the CLI, runtime, model SDKs, Docker,
   or HUD. The AST convention check enforces direct import boundaries; it is not

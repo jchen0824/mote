@@ -7,7 +7,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import control, store
+from personal_agent import schema
 
 
 def pytest_addoption(parser):
@@ -58,8 +58,7 @@ def database():
     async def initialize():
         engine = create_async_engine(test_url)
         try:
-            await store.initialize(engine)
-            await control.initialize(engine)
+            await schema.migrate(engine)
         finally:
             await engine.dispose()
 

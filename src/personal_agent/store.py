@@ -23,11 +23,6 @@ jobs = Table(
 )
 
 
-async def initialize(engine: AsyncEngine) -> None:
-    async with engine.begin() as connection:
-        await connection.run_sync(metadata.create_all)
-
-
 async def enqueue(engine: AsyncEngine, prompt: str, due_at: datetime, key: str) -> str:
     if not prompt.strip():
         raise ValueError("Task prompt must contain text")

@@ -131,11 +131,6 @@ class EventInput(BaseModel):
         return self
 
 
-async def initialize(engine: AsyncEngine) -> None:
-    async with engine.begin() as connection:
-        await connection.run_sync(metadata.create_all)
-
-
 async def create_goal(
     engine: AsyncEngine,
     resource_id: str,

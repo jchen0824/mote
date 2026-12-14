@@ -25,8 +25,9 @@ the golden snapshot in `tests/test_tools.py` deliberately.
 Permission lives in `agent_grants`, keyed by tool and by goal or by every goal. Adding
 a tool means adding its spec, its grant, and whatever per-tool validation and policy
 checks `control.py` applies before it records an effect. Grants cannot be read or
-written by the model. `create_all` never alters an existing table, so a column or
-constraint change needs a script in `scripts/` and a test that migrates the old shape.
+written by the model. There is no `create_all`: `personal_agent.schema.migrate` applies
+the Alembic revisions in `src/personal_agent/migrations`, so a column or constraint
+change needs a new revision under `versions/` and a test that migrates the old shape.
 
 For memory changes, check three separate outcomes: task result, consolidated memory,
 and snapshot recovery. A completed job can coexist with a failed SDK memory phase.

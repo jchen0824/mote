@@ -32,6 +32,26 @@ def test_queue_boundary_rejects_execution_imports(source):
     assert checker.import_errors(source, "worker.py")
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "async def setup(c):\n    await c.run_sync(metadata.create_all)",
+        "metadata.drop_all(engine)",
+        "SQL = 'ALTER TABLE agent_goals ADD COLUMN x text'",
+        "text('create table scratch (id int)')",
+    ],
+)
+def test_schema_changes_must_go_through_alembic(source):
+    checker = load_script("check_conventions")
+    assert checker.schema_errors(source, "control.py")
+
+
+def test_schema_check_allows_ordinary_queries():
+    checker = load_script("check_conventions")
+    source = "select(goals).where(goals.c.id == 1)\nNOTE = 'create a table of contents'"
+    assert checker.schema_errors(source, "control.py") == []
+
+
 def test_queue_boundary_allows_injected_runner_dependencies():
     checker = load_script("check_conventions")
     assert (

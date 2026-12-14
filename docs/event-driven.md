@@ -7,7 +7,7 @@ by the host SDK. MCP is not needed for this path.
 
 ## Try it
 
-Run `uv run personal-agent init` after upgrading to create the additional tables.
+Run `uv run personal-agent init` after upgrading to apply the schema migrations.
 Existing job and conversation tables are preserved. Start PostgreSQL first and set
 `.env` as described in the [README](../README.md). Worker commands make paid model
 calls and use the same persistent workspace as other tasks.
@@ -120,8 +120,9 @@ artifact/recall checks. `activity` prints private content; do not share it indis
 The integration gate covers event deduplication/coalescing, concurrent delivery,
 actual SDK tool invocation, missing and global grants, read auditing, quiet hours,
 stale execution, notification ordering, concurrent duplicate actions, pausing,
-process-crash recovery after a committed notification, and the one-off migration of a
-database that still carried `allow_notify`. These tests use PostgreSQL and an injected
+process-crash recovery after a committed notification, and the migration of a database
+that still carried `allow_notify`. They also check that the migrated schema leaves
+Alembic autogenerate nothing to propose. These tests use PostgreSQL and an injected
 runner without paid model calls.
 
 The CLI integration journey creates a goal, submits a calendar event and its

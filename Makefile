@@ -10,6 +10,7 @@ check:
 
 check-integration:
 	@test -n "$$TEST_DATABASE_URL" || (echo 'Set TEST_DATABASE_URL to a PostgreSQL /postgres maintenance URL'; exit 1)
+	uv run --locked python scripts/check_migrations.py
 	RUN_SANDBOX_TESTS=1 uv run --locked pytest -m integration --fail-on-skip --junitxml=test-results/integration.xml
 
 check-hud:

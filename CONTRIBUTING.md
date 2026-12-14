@@ -33,7 +33,10 @@ docker stop personal-agent-tests
 
 Point `TEST_DATABASE_URL` at the `postgres` maintenance database on the test
 instance. The role needs `CREATEDB`. Each database-backed test creates a new
-`mote_test_*` database and drops only the database it created. The integration gate
+`mote_test_*` database, applies the Alembic revisions in
+[src/personal_agent/migrations](src/personal_agent/migrations), and drops only the
+database it created. Schema changes land as a new revision, so a test never calls
+`create_all`. The integration gate
 fails when tests skip. Ordinary CI runs deterministic tests with synthetic data;
 model-based experiments need a separately configured model and budget.
 

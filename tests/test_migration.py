@@ -1,26 +1,32 @@
-"""The one-off grants migration must keep an existing goal working.
+"""The Alembic revisions must agree with the models and upgrade a pre-Alembic database.
 
-`create_all` never alters a table, so a database created before MOT-16 is upgraded by
-`scripts/migrate_tool_grants.sql`. This test rebuilds that older schema with the DDL
-SQLAlchemy emitted at commit 1f63d30, migrates it, and then drives the migrated goal
-through the current executor.
+`personal_agent.schema.migrate` is the only path that builds or changes the schema.
+These tests drive it against a fresh database and against the shape SQLAlchemy's
+`create_all` produced at commit 1f63d30, before per-tool grants existed.
 """
 
 import asyncio
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import control
+from personal_agent import control, schema
 from personal_agent.tools import BUILTIN_SPECS
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/migrate_tool_grants.sql"
 DAY = datetime(2030, 1, 1, 2, tzinfo=UTC)  # 10:00 Singapore, before the meeting.
+# The default table names of the SDK's SQLAlchemySession, which no revision creates.
+SDK_TABLES = """
+CREATE TABLE agent_sessions (session_id VARCHAR NOT NULL, PRIMARY KEY (session_id));
+CREATE TABLE agent_messages (id SERIAL NOT NULL, PRIMARY KEY (id));
+"""
 BRIEF = "Status\nMaterials pending."
 OLD_SCHEMA = """
-DROP TABLE IF EXISTS agent_action_attempts, agent_effects, agent_events,
+DROP TABLE IF EXISTS alembic_version, agent_action_attempts, agent_effects, agent_events,
     agent_event_jobs, agent_grants, agent_goals CASCADE;
 
 CREATE TABLE agent_goals (
@@ -84,6 +90,7 @@ CREATE TABLE agent_action_attempts (
     FOREIGN KEY(effect_id) REFERENCES agent_effects (id)
 );
 
+DELETE FROM agent_jobs;
 INSERT INTO agent_jobs (id, request_key, prompt, due_at, status, attempts)
 VALUES ('old-job', 'event-old-job', 'Keep the brief current',
         TIMESTAMP WITH TIME ZONE '2030-01-01 00:00:00+00', 'running', 1),
@@ -110,6 +117,32 @@ VALUES ('old-attempt', 'old-job', 'save_brief', 'Status\nMaterials pending.',
 """
 
 
+def head() -> str:
+    revision = ScriptDirectory.from_config(schema.config()).get_current_head()
+    assert revision is not None
+    return revision
+
+
+def models() -> MetaData:
+    """store and control metadata in one object, which compare_metadata requires."""
+    combined = MetaData()
+    for metadata in schema.TARGET_METADATA:
+        for table in metadata.tables.values():
+            table.to_metadata(combined)
+    return combined
+
+
+def drift(connection):
+    context = MigrationContext.configure(
+        connection, opts={"include_name": schema.include_name, "compare_type": True}
+    )
+    return compare_metadata(context, models())
+
+
+def revision_of(connection):
+    return MigrationContext.configure(connection).get_current_revision()
+
+
 async def run_script(engine, script):
     """Run a multi-statement script through asyncpg, as psql would."""
     async with engine.connect() as connection:
@@ -117,14 +150,61 @@ async def run_script(engine, script):
         await raw.driver_connection.execute(script)
 
 
+async def inspect_database(database, work):
+    engine = create_async_engine(database)
+    try:
+        async with engine.connect() as connection:
+            return await connection.run_sync(work)
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.integration
-def test_migrated_goal_keeps_its_notify_grant(database):
+def test_upgraded_schema_matches_the_models(database):
+    """A database the migrations built leaves autogenerate nothing to propose."""
+    assert asyncio.run(inspect_database(database, drift)) == []
+    assert asyncio.run(inspect_database(database, revision_of)) == head()
+
+
+@pytest.mark.integration
+def test_autogenerate_ignores_tables_this_project_does_not_own(database):
+    """The SDK creates its session tables in the same database; never drop them."""
+
+    async def scenario():
+        engine = create_async_engine(database, isolation_level="AUTOCOMMIT")
+        try:
+            await run_script(engine, SDK_TABLES)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    assert asyncio.run(inspect_database(database, drift)) == []
+
+
+@pytest.mark.integration
+def test_migrating_an_upgraded_database_changes_nothing(database):
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            await schema.migrate(engine)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    assert asyncio.run(inspect_database(database, drift)) == []
+    assert asyncio.run(inspect_database(database, revision_of)) == head()
+
+
+@pytest.mark.integration
+def test_pre_alembic_database_is_stamped_and_keeps_its_notify_grant(database):
+    """An untracked database created before grants existed upgrades in place."""
+
     async def scenario():
         engine = create_async_engine(database)
         script = create_async_engine(database, isolation_level="AUTOCOMMIT")
         try:
             await run_script(script, OLD_SCHEMA)
-            await run_script(script, SCRIPT.read_text())
+            await schema.migrate(engine)
 
             async def call(job_id, tool, text):
                 result = await control.invoke_tool(
@@ -154,9 +234,31 @@ def test_migrated_goal_keeps_its_notify_grant(database):
             # read_goal reports the migrated grant to the model.
             assert (await control.read_goal(engine, "old-job"))["grants"] == ["notify"]
             assert (await control.read_goal(engine, "quiet-job"))["grants"] == []
-            # Running the script again is refused instead of corrupting the new schema.
-            with pytest.raises(Exception, match="already migrated"):
-                await run_script(script, SCRIPT.read_text())
+            # A second init is a no-op instead of corrupting the upgraded schema.
+            await schema.migrate(engine)
+        finally:
+            await script.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    assert asyncio.run(inspect_database(database, drift)) == []
+    assert asyncio.run(inspect_database(database, revision_of)) == head()
+
+
+@pytest.mark.integration
+def test_untracked_database_that_is_not_the_baseline_is_refused(database):
+    """Stamping only makes sense when the tables really are revision 0001."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        script = create_async_engine(database, isolation_level="AUTOCOMMIT")
+        try:
+            await run_script(script, OLD_SCHEMA)
+            await run_script(script, "ALTER TABLE agent_goals DROP COLUMN allow_notify")
+            with pytest.raises(ValueError, match="allow_notify"):
+                await schema.migrate(engine)
+            # Nothing was stamped, so a later run sees the same database.
+            assert await inspect_database(database, revision_of) is None
         finally:
             await script.dispose()
             await engine.dispose()
