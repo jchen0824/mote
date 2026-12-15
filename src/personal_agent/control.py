@@ -571,6 +571,7 @@ async def invoke_tool(
     *,
     now: datetime | None = None,
     executor: Executor | None = None,
+    malformed: bool = False,
 ) -> dict[str, object]:
     """Authorize and apply one tool call in the same transaction as its audit record.
 
@@ -578,9 +579,14 @@ async def invoke_tool(
     key from the goal, revision and tool, so a retry with changed arguments returns the
     original effect instead of redelivering it. A tool this module cannot run itself,
     such as an MCP tool the host proxies, needs an `executor`; without one it is denied.
+    A call whose raw arguments did not parse as an object arrives `malformed`, holding
+    the raw text, and is recorded as denied without reaching any check or executor.
     """
     async with engine.begin() as connection:
-        decision = await _decide(connection, job_id, spec, arguments, now, executor)
+        if malformed:
+            decision = Decision("denied_invalid_arguments")
+        else:
+            decision = await _decide(connection, job_id, spec, arguments, now, executor)
         await connection.execute(
             insert(attempts).values(
                 id=str(uuid4()),
@@ -595,6 +601,8 @@ async def invoke_tool(
                 effect_id=decision.effect_id,
             )
         )
+        if malformed:
+            return {"outcome": decision.outcome}
         if spec.effect == "none":
             return decision.result or {}
         reply: dict[str, object] = {"outcome": decision.outcome, "effect_id": decision.effect_id}

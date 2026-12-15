@@ -263,8 +263,10 @@ def proxy_tool(
         except json.JSONDecodeError:
             parsed = None
         if not isinstance(parsed, dict):
-            # Malformed arguments are the model's to fix; they reach no server.
-            return {"outcome": "denied_invalid_arguments"}
+            # Malformed arguments are the model's to fix; they reach no server but are audited.
+            return await control.invoke_tool(
+                engine, job_id, spec, {"raw": raw}, executor=execute, malformed=True
+            )
         return await control.invoke_tool(engine, job_id, spec, parsed, executor=execute)
 
     return FunctionTool(

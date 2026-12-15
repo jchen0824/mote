@@ -330,3 +330,43 @@ def test_a_proxy_tool_failure_is_audited_and_records_no_effect(database, tmp_pat
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_malformed_proxy_arguments_are_audited_and_reach_no_server(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    registry = load_registry(write_config(tmp_path, tmp_path / "journal.jsonl"))
+    spec = next(s for s in registry.specs if s.name == "notes__send_note")
+    client = SimpleNamespace(call_tool=AsyncMock())
+    remote = runtime.RemoteTool(client=client, name="send_note", description="", schema={})
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            goal, _ = await goal_and_job(engine)
+            await control.grant(engine, "notes__send_note", goal)
+
+            async def runner(job):
+                tool = runtime.proxy_tool(engine, job["id"], spec, remote)
+                for raw in ("{not json", "[1, 2]"):
+                    context = ToolContext(
+                        context=None, tool_name=spec.name, tool_call_id="bad", tool_arguments=raw
+                    )
+                    reply = await tool.on_invoke_tool(context, raw)
+                    assert reply == {"outcome": "denied_invalid_arguments"}
+                return "done"
+
+            assert await run_once(engine, runner)
+            client.call_tool.assert_not_called()
+            state = await control.inspect_state(engine)
+            assert state["agent_effects"] == []
+            assert sorted(
+                (row["outcome"], row["arguments"]["raw"]) for row in state["agent_action_attempts"]
+            ) == [
+                ("denied_invalid_arguments", "[1, 2]"),
+                ("denied_invalid_arguments", "{not json"),
+            ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

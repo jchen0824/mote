@@ -90,7 +90,8 @@ A tool the executor cannot run itself, such as an MCP tool, is called through a 
 executor the runtime supplies, after those checks and never before. A tool whose
 registry entry sets `approval = "always"` is denied `denied_needs_approval` and the
 call never leaves the host. A call that raises is recorded as `failed_tool_error`
-with no effect row, so a failure stays visible in the audit log. The host holds the
+with no effect row, so a failure stays visible in the audit log. Arguments that do not parse
+as a JSON object are recorded as `denied_invalid_arguments` and never reach the server. The host holds the
 goal row for the length of the call, which keeps one worker's calls ordered. An MCP
 call that gets no reply within 60 seconds fails as `failed_tool_error`, so a hung
 server cannot hold that row for ever.
