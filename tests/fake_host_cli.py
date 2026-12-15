@@ -30,6 +30,14 @@ if MODE == "echo":
 elif MODE == "sleep":
     time.sleep(30)
     record({"mode": "sleep-finished", "args": ARGS, "environment": []})
+elif MODE == "spawn":
+    # A descendant that keeps the output pipes open after its parent is killed.
+    child = os.fork()
+    if child == 0:
+        time.sleep(30)
+        os._exit(0)
+    record({"mode": "spawned", "args": [str(child)], "environment": []})
+    time.sleep(30)
 elif MODE == "flood":
     print("o" * 5000)
     print("e" * 5000, file=sys.stderr)

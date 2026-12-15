@@ -2,8 +2,9 @@ import asyncio
 import json
 import os
 import shlex
+import signal
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ SUPPORTED_KINDS = ("builtin", "mcp_stdio", "host_cli")
 MAX_TOOL_PAGES = 20
 # A hung server must not hold the goal row lock for ever; a timeout fails the call.
 MCP_TIMEOUT_S = 60.0
+# How long to wait for a killed command to be reaped before giving up on it.
+REAP_TIMEOUT_S = 5.0
 # How much of a CLI's output the host takes at a time while it applies the cap.
 READ_CHUNK = 64 * 1024
 # The model asks for one CLI call as a list of arguments; the host owns the program.
@@ -294,6 +297,12 @@ async def read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[str, bo
     return kept.decode(errors="replace"), cut
 
 
+def kill_group(process: asyncio.subprocess.Process) -> None:
+    """Kill a command and every program it started in its process group."""
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 async def run_command(command: HostCommand, arguments: Mapping[str, object]) -> dict[str, object]:
     """Run one allow-listed CLI on the host, and answer with its capped output.
 
@@ -310,6 +319,9 @@ async def run_command(command: HostCommand, arguments: Mapping[str, object]) -> 
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=cli_env(command),
+        # Its own process group, so a timeout can kill every program it started; a
+        # descendant left holding the pipes would otherwise block the job.
+        start_new_session=True,
     )
     assert process.stdout is not None and process.stderr is not None
     try:
@@ -320,16 +332,18 @@ async def run_command(command: HostCommand, arguments: Mapping[str, object]) -> 
             )
             code = await process.wait()
     except TimeoutError:
-        process.kill()
-        await process.wait()
+        kill_group(process)
+        # Bounded too: a descendant that left the group could still hold the pipes.
+        with suppress(TimeoutError):
+            async with asyncio.timeout(REAP_TIMEOUT_S):
+                await process.wait()
         raise control.ToolTimeout(
             {"error": f"the command was killed after {command.timeout_s}s"}
         ) from None
     finally:
-        # Nothing else owns this process, so it never outlives the call that started
+        # Nothing else owns these processes, so none outlives the call that started
         # it, not even when the job around it is cancelled.
-        if process.returncode is None:
-            process.kill()
+        kill_group(process)
     # A non-zero exit is the program's own answer, not a host failure: the call ran,
     # so it records an effect and the model reads the code.
     return {"exit_code": code, "stdout": out, "stderr": error, "truncated": out_cut or error_cut}

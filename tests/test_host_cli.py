@@ -401,3 +401,51 @@ def test_a_call_with_no_grant_never_starts_the_program(database, tmp_path, monke
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_a_timeout_kills_the_programs_that_the_command_started(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    spawner = HostCommand(
+        provider="notes",
+        argv=(sys.executable, str(SCRIPT), str(journal), "spawn"),
+        allow_args=(),
+        timeout_s=0.5,
+        max_output_bytes=4096,
+        env_from_host=(),
+    )
+    started = time.monotonic()
+    with pytest.raises(control.ToolTimeout):
+        asyncio.run(runtime.run_command(spawner, {"args": []}))
+    # The descendant held the pipes open, yet the call ended at its timeout.
+    assert time.monotonic() - started < 5
+    [child] = [int(entry["args"][0]) for entry in runs(journal) if entry["mode"] == "spawned"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if not alive(child):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the command's child outlived the timeout")
+
+
+def alive(pid):
+    """A killed process that nobody has reaped yet is a zombie, and counts as dead."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def test_a_host_cli_cannot_take_a_built_in_tools_name(tmp_path):
+    path = tmp_path / "mote.tools.toml"
+    path.write_text(
+        "[[provider]]\n"
+        'id = "notify"\n'
+        'kind = "host_cli"\n'
+        'argv = ["/bin/echo"]\n'
+        "timeout_s = 1\n"
+        "max_output_bytes = 100\n"
+    )
+    with pytest.raises(ToolConfigError, match="reserved for a built-in tool"):
+        load_registry(path)
