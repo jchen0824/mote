@@ -27,7 +27,7 @@ CREATE TABLE agent_messages (id SERIAL NOT NULL, PRIMARY KEY (id));
 BRIEF = "Status\nMaterials pending."
 OLD_SCHEMA = """
 DROP TABLE IF EXISTS alembic_version, agent_action_attempts, agent_effects, agent_events,
-    agent_event_jobs, agent_grants, agent_goals CASCADE;
+    agent_event_jobs, agent_grants, agent_goals, agent_approvals, agent_paused_runs CASCADE;
 
 CREATE TABLE agent_goals (
     id VARCHAR NOT NULL,

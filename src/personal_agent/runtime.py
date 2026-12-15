@@ -1,9 +1,12 @@
+import json
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
-from agents import Runner, Tool, function_tool
+from agents import FunctionTool, Runner, RunState, Tool, function_tool
 from agents.extensions.memory import SQLAlchemySession
+from agents.items import ToolApprovalItem
 from agents.run import RunConfig
 from agents.sandbox import (
     LocalSnapshotSpec,
@@ -24,7 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
-from .models import Job
+from .models import Job, Paused, PendingCall
+from .store import paused_run
 from .tools import NO_TOOLS, ToolConfigError, ToolRegistry, ToolSpec
 
 
@@ -53,7 +57,7 @@ class SandboxRunner:
         self.output_type = output_type
         self.tools = tools
 
-    async def __call__(self, job: Job) -> str:
+    async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
             raise ValueError("Set OPENAI_API_KEY and OPENAI_MODEL before running agent jobs")
         directory = self.settings.data_dir
@@ -107,11 +111,23 @@ class SandboxRunner:
                 engine=self.engine,
                 create_tables=True,
             )
+            paused = await paused_run(self.engine, job["id"])
+            start: str | RunState[None] = job["prompt"]
+            if paused is not None:
+                start = await RunState.from_string(agent, paused.state)
+                for call in start.get_interruptions():
+                    approved = paused.approved_by_call_id.get(call.call_id or "")
+                    if approved is None:
+                        raise ValueError(f"No operator decision for call {call.call_id}")
+                    if approved:
+                        start.approve(call)
+                    else:
+                        start.reject(call, rejection_message="The operator denied this call.")
             try:
                 async with sandbox:
                     result = await Runner.run(
                         agent,
-                        job["prompt"],
+                        start,
                         session=conversation,
                         run_config=RunConfig(
                             sandbox=SandboxRunConfig(session=sandbox),
@@ -120,6 +136,11 @@ class SandboxRunner:
                         max_turns=20,
                     )
                 # Session close performs memory consolidation and snapshot persistence.
+                if result.interruptions:
+                    return Paused(
+                        state=result.to_state().to_string(),
+                        calls=tuple(pending_call(call) for call in result.interruptions),
+                    )
                 if isinstance(result.final_output, BaseModel):
                     return result.final_output.model_dump_json()
                 return str(result.final_output)
@@ -129,12 +150,26 @@ class SandboxRunner:
             docker.close()
 
 
+def pending_call(call: ToolApprovalItem) -> PendingCall:
+    if call.call_id is None or call.tool_name is None:
+        raise ValueError("A paused tool call has no call ID or tool name")
+    arguments = json.loads(call.arguments or "{}")
+    if not isinstance(arguments, dict):
+        raise ValueError(f"Tool call {call.call_id} has arguments that are not an object")
+    return PendingCall(call_id=call.call_id, tool=call.tool_name, arguments=arguments)
+
+
 async def build_tools(registry: ToolRegistry, engine: AsyncEngine, job_id: str) -> list[Tool]:
     """Give the agent the registered built-in tools, built by the host for this job."""
     specs = {spec.name: spec for spec in registry.specs if spec.kind == "builtin"}
     if not specs:
         return []
-    return await event_tools(engine, job_id, specs)
+    return [
+        replace(tool, needs_approval=True)
+        if isinstance(tool, FunctionTool) and specs[tool.name].approval == "always"
+        else tool
+        for tool in await event_tools(engine, job_id, specs)
+    ]
 
 
 async def event_tools(

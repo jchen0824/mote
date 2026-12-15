@@ -59,7 +59,7 @@ def test_calendar_reschedule_updates_the_brief_and_local_outbox(
         goal = await invoke("read_goal", {})
         await invoke("save_brief", {"text": f"Status\nMeeting starts at {goal['starts_at']}."})
         await invoke("notify", {"text": "Meeting brief ready."})
-        return SimpleNamespace(final_output="Prepared the meeting brief.")
+        return SimpleNamespace(final_output="Prepared the meeting brief.", interruptions=[])
 
     monkeypatch.setattr(control, "invoke_tool", daytime_call)
     monkeypatch.setattr(runtime.Runner, "run", respond)

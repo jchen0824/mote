@@ -25,6 +25,7 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
     monkeypatch.setattr(runtime, "from_env", MagicMock())
     monkeypatch.setattr(runtime, "DockerSandboxClient", lambda docker: client)
     monkeypatch.setattr(runtime, "save_state", lambda path, state: None)
+    monkeypatch.setattr(runtime, "paused_run", AsyncMock(return_value=None))
     observed = []
 
     async def run(agent, prompt, *, session, run_config, max_turns):
@@ -37,7 +38,9 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
         assert memory.generate.phase_two_model == "configured-model"
         assert memory.generate.phase_two_max_turns == 20
         assert agent.output_type is (ActionEnvelope if structured else None)
-        return SimpleNamespace(final_output=ActionEnvelope(actions=[]) if structured else "Done")
+        return SimpleNamespace(
+            final_output=ActionEnvelope(actions=[]) if structured else "Done", interruptions=[]
+        )
 
     monkeypatch.setattr(runtime.Runner, "run", run)
 

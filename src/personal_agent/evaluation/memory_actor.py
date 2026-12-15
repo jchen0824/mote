@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from personal_agent.models import Job
+from personal_agent.models import Job, Paused, require_finished_output
 
 from .memory import MemoryObservation
 
@@ -22,7 +22,7 @@ class MemoryAnswer(BaseModel):
 
 
 class SandboxMemoryActor:
-    def __init__(self, runner: Callable[[Job], Awaitable[str]]):
+    def __init__(self, runner: Callable[[Job], Awaitable[str | Paused]]):
         self.runner = runner
 
     async def recall(self, observation: MemoryObservation) -> tuple[str, ...]:
@@ -43,4 +43,8 @@ class SandboxMemoryActor:
             "result": None,
             "error": None,
         }
-        return tuple(MemoryAnswer.model_validate_json(await self.runner(job)).headings)
+        return tuple(
+            MemoryAnswer.model_validate_json(
+                require_finished_output(await self.runner(job))
+            ).headings
+        )

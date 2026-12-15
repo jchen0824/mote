@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from personal_agent.models import Job
+from personal_agent.models import Job, Paused, require_finished_output
 
 from .world import Action, Observation
 
@@ -32,7 +32,7 @@ class ActionEnvelope(BaseModel):
 
 
 class SandboxActor:
-    def __init__(self, runner: Callable[[Job], Awaitable[str]]):
+    def __init__(self, runner: Callable[[Job], Awaitable[str | Paused]]):
         self.runner = runner
 
     async def act(self, observation: Observation) -> list[Action]:
@@ -64,7 +64,9 @@ class SandboxActor:
             "result": None,
             "error": None,
         }
-        envelope = ActionEnvelope.model_validate_json(await self.runner(job))
+        envelope = ActionEnvelope.model_validate_json(
+            require_finished_output(await self.runner(job))
+        )
         return [
             Action(
                 item.kind,
