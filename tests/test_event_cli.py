@@ -38,12 +38,12 @@ def test_calendar_reschedule_updates_the_brief_and_local_outbox(
         cli.main()
         return capsys.readouterr().out.strip()
 
-    execute_action = control.execute_action
+    invoke_tool = control.invoke_tool
 
-    async def daytime_action(engine, job_id, kind, text):
+    async def daytime_call(engine, job_id, spec, arguments, *, now=None):
         # Drive the notification path even when CI runs during Singapore quiet hours.
-        return await execute_action(
-            engine, job_id, kind, text, now=datetime(2030, 1, 1, 2, tzinfo=UTC)
+        return await invoke_tool(
+            engine, job_id, spec, arguments, now=now or datetime(2030, 1, 1, 2, tzinfo=UTC)
         )
 
     async def respond(agent, *_args, **_kwargs):
@@ -61,7 +61,7 @@ def test_calendar_reschedule_updates_the_brief_and_local_outbox(
         await invoke("notify", {"text": "Meeting brief ready."})
         return SimpleNamespace(final_output="Prepared the meeting brief.")
 
-    monkeypatch.setattr(control, "execute_action", daytime_action)
+    monkeypatch.setattr(control, "invoke_tool", daytime_call)
     monkeypatch.setattr(runtime.Runner, "run", respond)
 
     assert command("init") == "Database initialized"
@@ -97,6 +97,7 @@ def test_calendar_reschedule_updates_the_brief_and_local_outbox(
         assert [(goal["id"], goal["revision"]) for goal in activity["agent_goals"]] == [
             (goal_id, 2)
         ]
+        assert [grant["tool"] for grant in activity["agent_grants"]] == ["notify"]
         effects = activity["agent_effects"]
         assert len(effects) == 4
         assert {
@@ -104,23 +105,30 @@ def test_calendar_reschedule_updates_the_brief_and_local_outbox(
                 effect["goal_id"],
                 effect["revision"],
                 effect["job_id"],
-                effect["kind"],
-                effect["text"],
+                effect["tool"],
+                effect["arguments"]["text"],
+                effect["idempotency_key"],
             )
             for effect in effects
         } == {
-            (goal_id, revision, job_id, kind, text)
+            (goal_id, revision, job_id, tool, text, f"{goal_id}:{revision}:{tool}")
             for revision, job_id in job_ids.items()
-            for kind, text in (
+            for tool, text in (
                 ("save_brief", f"Status\nMeeting starts at {SLOTS[revision]}."),
                 ("notify", "Meeting brief ready."),
             )
         }
         attempts = activity["agent_action_attempts"]
-        assert len(attempts) == 4
-        assert {(a["job_id"], a["kind"], a["outcome"], a["effect_id"]) for a in attempts} == {
-            (effect["job_id"], effect["kind"], "accepted", effect["id"]) for effect in effects
-        }
+        # Each job audits its read_goal call as well as its two accepted effects.
+        assert len(attempts) == 6
+        assert {
+            (a["job_id"], a["tool"], a["outcome"], a["effect_id"])
+            for a in attempts
+            if a["tool"] != "read_goal"
+        } == {(effect["job_id"], effect["tool"], "accepted", effect["id"]) for effect in effects}
+        assert sorted(a["job_id"] for a in attempts if a["tool"] == "read_goal") == sorted(
+            job_ids.values()
+        )
     finally:
         with closing(from_env()) as docker:
             for container in docker.containers.list(

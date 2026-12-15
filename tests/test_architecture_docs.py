@@ -93,9 +93,10 @@ def test_stale_write_diagram(request, database):
             revision = current["job_revision"]
             trace.append(f"    Worker->>Agent: Job {label}, revision {revision}")
 
-            async def act(kind, text, expected):
-                result = await control.execute_action(engine, job_id, kind, text, now=now)
-                trace.append(f"    Agent->>Control: Job {label} {kind}")
+            async def act(tool, text, expected):
+                spec = tools.BUILTIN_SPECS[tool]
+                result = await control.invoke_tool(engine, job_id, spec, {"text": text}, now=now)
+                trace.append(f"    Agent->>Control: Job {label} {tool}")
                 trace.append(f"    Control-->>Agent: {result['outcome']}")
                 assert result["outcome"] == expected
 
@@ -122,17 +123,17 @@ def test_stale_write_diagram(request, database):
             assert await worker.run_once(engine, runner)
             assert not await worker.run_once(engine, runner)
             state = await control.inspect_state(engine)
-            assert sorted((e["revision"], e["kind"]) for e in state[control.effects.name]) == [
+            assert sorted((e["revision"], e["tool"]) for e in state[control.effects.name]) == [
                 (1, "save_brief"),
                 (2, "notify"),
                 (2, "save_brief"),
             ]
-            assert [e["text"] for e in state[control.effects.name] if e["kind"] == "notify"] == [
-                "Status\nMeeting starts at 10:00"
-            ]
+            assert [
+                e["arguments"]["text"] for e in state[control.effects.name] if e["tool"] == "notify"
+            ] == ["Status\nMeeting starts at 10:00"]
             assert any(
                 jobs[a["job_id"]] == "A"
-                and a["kind"] == "notify"
+                and a["tool"] == "notify"
                 and a["outcome"] == "denied_stale"
                 and a["effect_id"] is None
                 for a in state[control.attempts.name]
@@ -177,8 +178,8 @@ def test_tokyo_flight_approval(request, database, cancelled):
             async def runner(job):
                 job_id = job["id"]
                 assert job_id == trip["job_id"]
-                saved = await control.execute_action(
-                    engine, job_id, "save_brief", itinerary, now=now
+                saved = await control.invoke_tool(
+                    engine, job_id, tools.BUILTIN_SPECS["save_brief"], {"text": itinerary}, now=now
                 )
                 assert saved["outcome"] == "accepted"
                 trace.append("    Agent->>Control: save_brief (flight itinerary)")
@@ -186,7 +187,9 @@ def test_tokyo_flight_approval(request, database, cancelled):
                 if cancelled:
                     await control.pause_goal(engine, goal)
                     trace.append("    Operator->>Control: pause-goal (trip cancelled)")
-                result = await control.execute_action(engine, job_id, "notify", prompt, now=now)
+                result = await control.invoke_tool(
+                    engine, job_id, tools.BUILTIN_SPECS["notify"], {"text": prompt}, now=now
+                )
                 trace.append("    Agent->>Control: notify (request booking approval)")
                 trace.append(f"    Control-->>Agent: {result['outcome']}")
                 assert result["outcome"] == ("denied_paused" if cancelled else "accepted")
@@ -195,11 +198,13 @@ def test_tokyo_flight_approval(request, database, cancelled):
             assert await worker.run_once(engine, runner)
             state = await control.inspect_state(engine)
             effects = state[control.effects.name]
-            assert [e["text"] for e in effects if e["kind"] == "save_brief"] == [itinerary]
-            assert [e["text"] for e in effects if e["kind"] == "notify"] == (
+            assert [e["arguments"]["text"] for e in effects if e["tool"] == "save_brief"] == [
+                itinerary
+            ]
+            assert [e["arguments"]["text"] for e in effects if e["tool"] == "notify"] == (
                 [] if cancelled else [prompt]
             )
-            [attempt] = [a for a in state[control.attempts.name] if a["kind"] == "notify"]
+            [attempt] = [a for a in state[control.attempts.name] if a["tool"] == "notify"]
             assert attempt["job_id"] == trip["job_id"]
             assert attempt["outcome"] == ("denied_paused" if cancelled else "accepted")
             assert (attempt["effect_id"] is None) == cancelled

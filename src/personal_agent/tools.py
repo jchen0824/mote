@@ -36,8 +36,8 @@ class ToolSpec:
     dedupe: Dedupe
 
 
-# The built-in tools keep the policy they already have in control.py. The notify grant
-# is still enforced by goals.allow_notify; the registry only records it until Phase 2.
+# The built-in tools keep the policy they already have in control.py, which reads the
+# grant and dedupe fields here when it authorizes and deduplicates a call.
 BUILTIN_SPECS: dict[BuiltinName, ToolSpec] = {
     "read_goal": ToolSpec("read_goal", "builtin", "builtin", "none", "never", "none", "revision"),
     "save_brief": ToolSpec(

@@ -56,6 +56,47 @@ Only `builtin` providers run today. The file format already covers MCP and host 
 providers so their policy can be reviewed, but a worker configured with one of those
 exits at startup. A bad config fails the same way, before any job runs.
 
+## Tool grants
+
+A registered tool still needs a grant before the agent may call it. Grants are rows
+in `agent_grants`, one per tool, and each one covers a single goal or every goal.
+
+```sh
+uv run personal-agent grant notify --goal "$goal_id"
+uv run personal-agent grant notify --global
+```
+
+`personal-agent goal --notify` writes the same per-goal notify grant when it creates
+the goal. Tools whose registry entry sets `grant = "none"`, such as `read_goal`, need
+no grant. A call with no matching grant is denied as `denied_permission` and recorded
+in `agent_action_attempts`, which also records read-only calls.
+
+Databases created before grants existed keep `agent_goals.allow_notify`. Run
+`uv run personal-agent init` to upgrade one: an existing database is stamped at the
+baseline revision and upgraded, which turns every `allow_notify` goal into a notify
+grant. Running it again changes nothing.
+
+## Schema migrations
+
+`personal-agent init` applies the Alembic revisions in
+[src/personal_agent/migrations](src/personal_agent/migrations), so it both creates a
+new database and upgrades an old one. Revision `0001` is the schema this project had
+before per-tool grants; `0002` adds `agent_grants` and the server-derived effect key.
+
+A database that already has Mote tables but no `alembic_version` table predates
+Alembic. `init` stamps it at `0001` and upgrades from there, and refuses with a clear
+error when its `agent_goals` table no longer matches that baseline. Stamping and
+upgrading share one transaction, so a refusal leaves the database untouched.
+
+Changing a table means adding a revision, not editing one that has shipped:
+
+```sh
+uv run alembic revision --autogenerate --rev-id 0003 -m "describe the change"
+```
+
+Autogenerate compares against `store.metadata` and `control.metadata` and ignores
+every other table, so the SDK's own session tables are never proposed for removal.
+
 ## Storage and recovery
 
 PostgreSQL holds jobs, results, and SDK conversation history. `.agent-data/sandbox.json`
@@ -90,7 +131,7 @@ after upgrading to create its additional tables.
 
 A TOML tool registry selects which of those tools the agent gets and records each
 tool's declared effect and approval; MCP and host CLI providers validate but do not
-run yet.
+run yet. Per-tool grants decide which registered tools a goal may actually call.
 
 Remote event ingestion, real connector delivery, agent-created follow-ups, a
 permission UI, and multi-user management remain future work.

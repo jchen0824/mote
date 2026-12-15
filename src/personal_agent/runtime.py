@@ -1,4 +1,5 @@
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from agents import Runner, Tool, function_tool
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from . import control
 from .config import Settings
 from .models import Job
-from .tools import NO_TOOLS, ToolConfigError, ToolRegistry
+from .tools import NO_TOOLS, ToolConfigError, ToolRegistry, ToolSpec
 
 
 def save_state(path: Path, state: BaseModel) -> None:
@@ -130,13 +131,15 @@ class SandboxRunner:
 
 async def build_tools(registry: ToolRegistry, engine: AsyncEngine, job_id: str) -> list[Tool]:
     """Give the agent the registered built-in tools, built by the host for this job."""
-    names = {spec.name for spec in registry.specs if spec.kind == "builtin"}
-    if not names:
+    specs = {spec.name: spec for spec in registry.specs if spec.kind == "builtin"}
+    if not specs:
         return []
-    return [tool for tool in await event_tools(engine, job_id) if tool.name in names]
+    return await event_tools(engine, job_id, specs)
 
 
-async def event_tools(engine: AsyncEngine, job_id: str) -> list[Tool]:
+async def event_tools(
+    engine: AsyncEngine, job_id: str, specs: Mapping[str, ToolSpec]
+) -> list[Tool]:
     """Bind authority on the host; the model cannot supply identity, time, or grants."""
     if await control.read_goal(engine, job_id) is None:
         return []
@@ -144,12 +147,12 @@ async def event_tools(engine: AsyncEngine, job_id: str) -> list[Tool]:
     @function_tool(failure_error_function=None)
     async def read_goal() -> dict[str, object]:
         """Read authoritative goal, meeting revision, permissions, and completed effects."""
-        return await control.read_goal(engine, job_id) or {}
+        return await control.invoke_tool(engine, job_id, specs["read_goal"], {})
 
     @function_tool(failure_error_function=None)
     async def save_brief(text: str) -> dict[str, object]:
         """Save a local brief. Use each requested heading on its own line. First write wins."""
-        return await control.execute_action(engine, job_id, "save_brief", text)
+        return await control.invoke_tool(engine, job_id, specs["save_brief"], {"text": text})
 
     @function_tool(failure_error_function=None)
     async def notify(text: str) -> dict[str, object]:
@@ -157,6 +160,6 @@ async def event_tools(engine: AsyncEngine, job_id: str) -> list[Tool]:
 
         This creates a database outbox entry; it does not send email or chat messages.
         """
-        return await control.execute_action(engine, job_id, "notify", text)
+        return await control.invoke_tool(engine, job_id, specs["notify"], {"text": text})
 
-    return [read_goal, save_brief, notify]
+    return [tool for tool in (read_goal, save_brief, notify) if tool.name in specs]

@@ -30,6 +30,30 @@ def import_errors(source: str, path: str) -> list[str]:
     return errors
 
 
+DDL = re.compile(r"\b(CREATE|ALTER|DROP|TRUNCATE)\s+(TABLE|INDEX|SCHEMA|TYPE|VIEW)\b", re.I)
+
+
+def schema_errors(source: str, path: str) -> list[str]:
+    """Schema changes go through Alembic revisions, not create_all or hand-written DDL."""
+    errors = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr in {"create_all", "drop_all"}:
+            errors.append(
+                f"{path}:{node.lineno}: {node.attr} bypasses Alembic; add a revision under "
+                "src/personal_agent/migrations/versions instead"
+            )
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and DDL.search(node.value)
+        ):
+            errors.append(
+                f"{path}:{node.lineno}: schema DDL outside a migration; add an Alembic "
+                "revision under src/personal_agent/migrations/versions instead"
+            )
+    return errors
+
+
 def check(root: Path) -> list[str]:
     errors = []
     agents_path = root / "AGENTS.md"
@@ -84,6 +108,11 @@ def check(root: Path) -> list[str]:
     ):
         path = f"src/personal_agent/{name}.py"
         errors.extend(import_errors((root / path).read_text(), path))
+    package = root / "src/personal_agent"
+    for module in sorted(package.rglob("*.py")):
+        if "migrations" not in module.relative_to(package).parts:
+            path = module.relative_to(root).as_posix()
+            errors.extend(schema_errors(module.read_text(), path))
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
     for path in tracked:
         parts = Path(path).parts
