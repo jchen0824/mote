@@ -25,6 +25,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    exists,
     func,
     insert,
     or_,
@@ -34,7 +35,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .store import approvals, arguments_hash, jobs
+from .store import approvals, arguments_hash, jobs, paused_runs
 from .tools import ToolSpec
 
 metadata = MetaData()
@@ -259,6 +260,8 @@ async def ingest(engine: AsyncEngine, goal_id: str, event: EventInput) -> dict[s
                     .where(
                         bindings.c.goal_id == goal_id,
                         jobs.c.status == "queued",
+                        # A resumed run keeps its saved state, so it must keep its revision.
+                        ~exists().where(paused_runs.c.job_id == jobs.c.id),
                     )
                     .order_by(jobs.c.due_at)
                     .limit(1)

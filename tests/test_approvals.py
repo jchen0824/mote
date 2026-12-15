@@ -116,6 +116,17 @@ def test_job_waits_for_every_decision_and_records_denials(database):
             assert [(a["tool"], a["arguments"], a["outcome"]) for a in attempts] == [
                 ("save_brief", {"text": "first"}, "denied_by_operator")
             ]
+            newer = control.EventInput(
+                key="moved",
+                source="calendar",
+                resource_id="meeting-1",
+                revision=2,
+                starts_at=datetime(2030, 1, 2, 5, tzinfo=UTC),
+            )
+            goal = (await control.inspect_state(engine))["agent_goals"][0]["id"]
+            woken = await control.ingest(engine, goal, newer)
+            assert woken["decision"] == "enqueued" and woken["job_id"] != job_id
+            assert (await control.read_goal(engine, job_id))["job_revision"] == 1
             with pytest.raises(ValueError, match="Unknown approval"):
                 await control.decide_approval(engine, "missing", approve=True)
             assert await status(engine, job_id) == "queued"

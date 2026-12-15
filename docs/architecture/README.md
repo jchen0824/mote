@@ -43,6 +43,7 @@ flowchart LR
     control --> agent_goals[("agent_goals")]
     control --> agent_grants[("agent_grants")]
     control --> agent_jobs[("agent_jobs")]
+    control --> agent_paused_runs[("agent_paused_runs")]
     store --> agent_approvals[("agent_approvals")]
     store --> agent_jobs[("agent_jobs")]
     store --> agent_paused_runs[("agent_paused_runs")]
