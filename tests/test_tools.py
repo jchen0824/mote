@@ -10,6 +10,7 @@ from personal_agent.config import Settings
 from personal_agent.tools import (
     DEFAULT_TOOLS,
     NO_TOOLS,
+    McpServer,
     ToolConfigError,
     ToolSpec,
     load_registry,
@@ -202,10 +203,28 @@ def test_no_config_keeps_the_built_in_tools():
 def test_runner_rejects_unsupported_providers(tmp_path):
     path = tmp_path / "mote.tools.toml"
     path.write_text(
-        '[[provider]]\nid = "github"\nkind = "mcp_stdio"\ncommand = "gh-mcp"\nallow = ["list"]\n'
+        '[[provider]]\nid = "shell"\nkind = "host_cli"\nargv = ["echo"]\n'
+        "timeout_s = 1\nmax_output_bytes = 1024\n"
     )
     settings = Settings(
         "postgresql+asyncpg://unused:unused@localhost/unused", tmp_path, "model", "image", path
     )
-    with pytest.raises(ToolConfigError, match="mcp_stdio providers are not supported yet"):
+    with pytest.raises(ToolConfigError, match="host_cli providers are not supported yet"):
         runtime.SandboxRunner(settings, None, tools=load_registry(settings.tools_path))
+
+
+def test_a_stdio_provider_is_registered_as_a_server_the_host_can_start(tmp_path):
+    path = tmp_path / "mote.tools.toml"
+    path.write_text(
+        '[[provider]]\nid = "github"\nkind = "mcp_stdio"\ncommand = "gh-mcp"\n'
+        'args = ["--stdio"]\nallow = ["list_issues"]\n'
+    )
+    registry = load_registry(path)
+    assert registry.servers == (
+        McpServer("github", "mcp_stdio", "gh-mcp", ("--stdio",), (), ("list_issues",)),
+    )
+    settings = Settings(
+        "postgresql+asyncpg://unused:unused@localhost/unused", tmp_path, "model", "image", path
+    )
+    # The runner accepts it: connecting and listing happen when a job runs.
+    assert runtime.SandboxRunner(settings, None, tools=registry).tools is registry

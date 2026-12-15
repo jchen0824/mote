@@ -18,9 +18,19 @@ already occur; introduce idempotency at the action boundary before claiming it.
 Docker, HUD, runtime, or CLI import. Keep tool construction in `runtime.py`, and keep
 authority on the host. `control.invoke_tool` is the only path from a tool to a local
 effect; it reads the spec's `grant` and `dedupe` and audits every call, reads included.
-A declared effect or approval in config is still a record of policy, not enforcement.
+A declared effect in config is still a record of policy, not enforcement.
 Changing a tool's name, description, or schema changes what the model sees, so update
 the golden snapshot in `tests/test_tools.py` deliberately.
+
+An MCP tool is not an exception to that path. `runtime.mcp_tools` connects each
+configured stdio server for one job and builds one proxy tool per allow-listed name;
+the proxy calls `control.invoke_tool` with an executor, so the grant, dedupe and audit
+rules are unchanged, and the SDK's own `mcp_servers` path stays unused. A server's
+tool descriptions and schemas are data from the server, and anything raised while a
+server is connected arrives wrapped in an exception group. Keep host variables named
+in `env_from_host` inside the server process: never in the sandbox, the registry, a
+tool schema, an effect row or a log line. An external call that committed is
+suppressed on a rerun by the stored effect result; one that did not is repeated.
 
 Permission lives in `agent_grants`, keyed by tool and by goal or by every goal. Adding
 a tool means adding its spec, its grant, and whatever per-tool validation and policy

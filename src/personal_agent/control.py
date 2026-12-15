@@ -88,7 +88,7 @@ effects = Table(
     Column("tool", String, nullable=False),
     Column("job_id", String, ForeignKey(jobs.c.id), nullable=False),
     Column("arguments", JSONB, nullable=False),
-    # Local built-ins have no separate return value; an external call will record one.
+    # Local built-ins have no separate return value; a proxied call records the server's.
     Column("result", JSONB),
     Column("idempotency_key", String, nullable=False, unique=True),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
@@ -373,6 +373,10 @@ class Decision(NamedTuple):
 Goal = RowMapping
 Validator = Callable[[Mapping[str, object]], str | None]
 Policy = Callable[[AsyncConnection, Goal, Mapping[str, object], datetime], Awaitable[str | None]]
+# Runs one call against a tool this module cannot implement itself, such as an MCP
+# server reached by the host. It is called only after authorization, validation and
+# deduplication pass, and its result is stored with the effect it belongs to.
+Executor = Callable[[Mapping[str, object]], Awaitable[dict[str, object]]]
 
 
 def _usable_text(arguments: Mapping[str, object]) -> str | None:
@@ -455,12 +459,28 @@ async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str) ->
     )
 
 
+async def _external_call(
+    executor: Executor, arguments: Mapping[str, object], outcome: str
+) -> Decision:
+    """Leave the host once. A failure stays in the audit log instead of losing the attempt."""
+    try:
+        result = await executor(arguments)
+    except Exception as error:
+        # Whether the call reached the tool is unknown, so record it and record no effect.
+        return Decision("failed_tool_error", result={"error": f"{type(error).__name__}: {error}"})
+    if result.get("is_error") is True:
+        # The tool answered with an error, so record it and no effect: a retry may call again.
+        return Decision("failed_tool_error", result=result)
+    return Decision(outcome, result=result)
+
+
 async def _decide(
     connection: AsyncConnection,
     job_id: str,
     spec: ToolSpec,
     arguments: Mapping[str, object],
     now: datetime | None,
+    executor: Executor | None,
 ) -> Decision:
     binding = (
         (await connection.execute(select(bindings).where(bindings.c.job_id == job_id)))
@@ -469,7 +489,7 @@ async def _decide(
     )
     if binding is None:
         return Decision("denied_unbound_job")
-    if spec.effect == "none":
+    if spec.kind == "builtin" and spec.effect == "none":
         if not await _granted(connection, spec, binding["goal_id"]):
             return Decision("denied_permission")
         # A read reports stale, paused or inactive state instead of being denied it.
@@ -498,6 +518,18 @@ async def _decide(
     validator = VALIDATORS.get(spec.name)
     if validator is not None and (invalid := validator(arguments)):
         return Decision(invalid)
+    external: Executor | None = None
+    if spec.kind != "builtin":
+        if executor is None:
+            # Only the local built-ins run without one; the registry records the rest.
+            return Decision("denied_unsupported_tool")
+        if spec.approval != "never":
+            # MOT-18 adds the operator approval step here. Until then nothing leaves the host.
+            return Decision("denied_needs_approval")
+        if spec.effect == "none":
+            # An external read is audited but records no effect, so a later job reads again.
+            return await _external_call(executor, arguments, "read")
+        external = executor
     key = idempotency_key(goal["id"], goal["revision"], spec, arguments)
     existing = (
         (await connection.execute(select(effects).where(effects.c.idempotency_key == key)))
@@ -509,9 +541,15 @@ async def _decide(
     for policy in POLICIES.get(spec.name, ()):
         if refused := await policy(connection, goal, arguments, at):
             return Decision(refused)
-    if spec.kind != "builtin":
-        # Only the local built-ins have an implementation; the registry records the rest.
-        return Decision("denied_unsupported_tool")
+    result = None
+    if external is not None:
+        # The call happens here, inside the transaction that records it, and only once
+        # the idempotency key is known to be free. Execution is still at least once: a
+        # worker that dies between the call and the commit leaves the call unrecorded.
+        attempt = await _external_call(external, arguments, "accepted")
+        if attempt.outcome != "accepted":
+            return attempt
+        result = attempt.result
     effect_id = str(uuid4())
     await connection.execute(
         insert(effects).values(
@@ -521,10 +559,11 @@ async def _decide(
             tool=spec.name,
             job_id=job_id,
             arguments=arguments,
+            result=result,
             idempotency_key=key,
         )
     )
-    return Decision("accepted", effect_id)
+    return Decision("accepted", effect_id, result)
 
 
 async def invoke_tool(
@@ -534,15 +573,23 @@ async def invoke_tool(
     arguments: dict[str, object],
     *,
     now: datetime | None = None,
+    executor: Executor | None = None,
+    malformed: bool = False,
 ) -> dict[str, object]:
     """Authorize and apply one tool call in the same transaction as its audit record.
 
     Every call is audited, read-only tools included. The server derives the idempotency
     key from the goal, revision and tool, so a retry with changed arguments returns the
-    original effect instead of redelivering it.
+    original effect instead of redelivering it. A tool this module cannot run itself,
+    such as an MCP tool the host proxies, needs an `executor`; without one it is denied.
+    A call whose raw arguments did not parse as an object arrives `malformed`, holding
+    the raw text, and is recorded as denied without reaching any check or executor.
     """
     async with engine.begin() as connection:
-        decision = await _decide(connection, job_id, spec, arguments, now)
+        if malformed:
+            decision = Decision("denied_invalid_arguments")
+        else:
+            decision = await _decide(connection, job_id, spec, arguments, now, executor)
         await connection.execute(
             insert(attempts).values(
                 id=str(uuid4()),
@@ -557,9 +604,15 @@ async def invoke_tool(
                 effect_id=decision.effect_id,
             )
         )
+        if malformed:
+            return {"outcome": decision.outcome}
         if spec.effect == "none":
             return decision.result or {}
-        return {"outcome": decision.outcome, "effect_id": decision.effect_id}
+        reply: dict[str, object] = {"outcome": decision.outcome, "effect_id": decision.effect_id}
+        if decision.result is not None:
+            # A proxied tool answers with what the server returned, stored or fresh.
+            reply["result"] = decision.result
+        return reply
 
 
 async def inspect_state(engine: AsyncEngine) -> dict[str, list[dict[str, object]]]:

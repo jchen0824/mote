@@ -116,8 +116,25 @@ class ToolConfig(Strict):
 
 
 @dataclass(frozen=True)
+class McpServer:
+    """How the host reaches one MCP server, and which of its tools it may expose.
+
+    Config data only: the host starts the process and holds the connection, and
+    `env_from_host` names the variables it passes, never their values.
+    """
+
+    provider: str
+    kind: Kind
+    command: str
+    args: tuple[str, ...]
+    env_from_host: tuple[str, ...]
+    allow: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ToolRegistry:
     specs: tuple[ToolSpec, ...]
+    servers: tuple[McpServer, ...] = ()
 
 
 NO_TOOLS = ToolRegistry(())
@@ -180,6 +197,7 @@ def _spec(
 
 def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
     specs: list[ToolSpec] = []
+    servers: list[McpServer] = []
     providers: set[str] = set()
     for provider in config.provider:
         if provider.id in providers:
@@ -202,6 +220,17 @@ def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
                 )
             )
         else:
+            if isinstance(provider, McpStdioProvider):
+                servers.append(
+                    McpServer(
+                        provider=provider.id,
+                        kind=provider.kind,
+                        command=provider.command,
+                        args=tuple(provider.args),
+                        env_from_host=tuple(provider.env_from_host),
+                        allow=tuple(provider.allow),
+                    )
+                )
             for name in provider.allow:
                 override = provider.tools.get(name, ToolOverride())
                 specs.append(
@@ -221,7 +250,7 @@ def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
         if spec.name in names:
             _fail(path, f"tool {spec.name!r} is declared twice")
         names.add(spec.name)
-    return ToolRegistry(tuple(specs))
+    return ToolRegistry(tuple(specs), tuple(servers))
 
 
 def load_registry(path: Path | None) -> ToolRegistry:
