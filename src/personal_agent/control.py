@@ -534,7 +534,9 @@ async def _decide(
         return Decision("denied_permission")
     # A host-run tool brings its own check, such as a CLI's argument allow list. It
     # runs here, before deduplication and before anything reaches the executor.
-    validator = VALIDATORS.get(spec.name) or validate
+    # The built-in checks are keyed by name, so they apply to the built-in tools alone.
+    builtin = spec.kind == "builtin"
+    validator = VALIDATORS.get(spec.name) if builtin else validate
     if validator is not None and (invalid := validator(arguments)):
         return Decision(invalid)
     external: Executor | None = None
@@ -557,7 +559,7 @@ async def _decide(
     )
     if existing is not None:
         return Decision("duplicate", existing["id"], existing["result"])
-    for policy in POLICIES.get(spec.name, ()):
+    for policy in POLICIES.get(spec.name, ()) if builtin else ():
         if refused := await policy(connection, goal, arguments, at):
             return Decision(refused)
     result = None

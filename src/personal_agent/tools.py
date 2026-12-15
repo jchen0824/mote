@@ -217,6 +217,9 @@ def _spec(
 ) -> ToolSpec:
     if not NAME_PATTERN.match(name):
         _fail(path, f"tool {name!r}: name must match {NAME_PATTERN.pattern}")
+    if name in BUILTIN_SPECS:
+        # Built-in checks and policies are keyed by name; a lookalike must not inherit them.
+        _fail(path, f"tool {name!r}: name is reserved for a built-in tool")
     if effect == "external" and approval is None:
         _fail(path, f"external tool {name!r} needs an explicit approval")
     return ToolSpec(
