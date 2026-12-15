@@ -468,6 +468,9 @@ async def _external_call(
     except Exception as error:
         # Whether the call reached the tool is unknown, so record it and record no effect.
         return Decision("failed_tool_error", result={"error": f"{type(error).__name__}: {error}"})
+    if result.get("is_error") is True:
+        # The tool answered with an error, so record it and no effect: a retry may call again.
+        return Decision("failed_tool_error", result=result)
     return Decision(outcome, result=result)
 
 

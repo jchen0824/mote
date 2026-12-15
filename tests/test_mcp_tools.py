@@ -370,3 +370,45 @@ def test_malformed_proxy_arguments_are_audited_and_reach_no_server(database, tmp
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_an_error_result_records_no_effect_so_a_retry_calls_again(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    registry = load_registry(write_config(tmp_path, tmp_path / "journal.jsonl"))
+    spec = next(s for s in registry.specs if s.name == "notes__send_note")
+    answers = [
+        {"content": [{"type": "text", "text": "busy"}], "is_error": True},
+        {"content": [{"type": "text", "text": "sent"}]},
+    ]
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            goal, _ = await goal_and_job(engine)
+            await control.grant(engine, "notes__send_note", goal)
+
+            async def server(arguments):
+                return answers.pop(0)
+
+            async def runner(job):
+                arguments = {"to": "ops", "text": "ready"}
+                first = await control.invoke_tool(
+                    engine, job["id"], spec, arguments, executor=server
+                )
+                assert first["outcome"] == "failed_tool_error"
+                assert first["result"]["is_error"] is True
+                second = await control.invoke_tool(
+                    engine, job["id"], spec, arguments, executor=server
+                )
+                assert second["outcome"] == "accepted"
+                return "done"
+
+            assert await run_once(engine, runner)
+            assert answers == []
+            state = await control.inspect_state(engine)
+            assert len(state["agent_effects"]) == 1
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
