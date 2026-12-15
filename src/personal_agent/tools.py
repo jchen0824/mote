@@ -132,9 +132,44 @@ class McpServer:
 
 
 @dataclass(frozen=True)
+class HostCommand:
+    """How the host runs one allow-listed CLI, and which arguments it may be given.
+
+    Config data only: the host starts the process, and `env_from_host` names the
+    variables it passes, never their values. `allow_args` holds the compiled
+    patterns, so an unusable one fails at startup rather than at call time.
+    """
+
+    provider: str
+    argv: tuple[str, ...]
+    allow_args: tuple[re.Pattern[str], ...]
+    timeout_s: float
+    max_output_bytes: int
+    env_from_host: tuple[str, ...]
+
+
+def denied_argument(command: HostCommand, arguments: Mapping[str, object]) -> str | None:
+    """Check one call's arguments against the allow list. `None` means it may run.
+
+    Every argument must match one `allow_args` pattern over its whole length, so a
+    provider that lists no pattern accepts no argument at all. The call carries the
+    arguments and nothing else, so a spare key cannot vary the idempotency key.
+    """
+    if set(arguments) != {"args"}:
+        return "denied_invalid_arguments"
+    args = arguments["args"]
+    if not isinstance(args, list) or not all(isinstance(value, str) for value in args):
+        return "denied_invalid_arguments"
+    if any(not any(pattern.fullmatch(value) for pattern in command.allow_args) for value in args):
+        return "denied_argument_not_allowed"
+    return None
+
+
+@dataclass(frozen=True)
 class ToolRegistry:
     specs: tuple[ToolSpec, ...]
     servers: tuple[McpServer, ...] = ()
+    commands: tuple[HostCommand, ...] = ()
 
 
 NO_TOOLS = ToolRegistry(())
@@ -195,9 +230,27 @@ def _spec(
     )
 
 
+def _command(path: Path, provider: HostCliProvider) -> HostCommand:
+    patterns = []
+    for pattern in provider.allow_args:
+        try:
+            patterns.append(re.compile(pattern))
+        except re.error as error:
+            _fail(path, f"provider {provider.id!r}: allow_args {pattern!r} is no regex ({error})")
+    return HostCommand(
+        provider=provider.id,
+        argv=tuple(provider.argv),
+        allow_args=tuple(patterns),
+        timeout_s=provider.timeout_s,
+        max_output_bytes=provider.max_output_bytes,
+        env_from_host=tuple(provider.env_from_host),
+    )
+
+
 def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
     specs: list[ToolSpec] = []
     servers: list[McpServer] = []
+    commands: list[HostCommand] = []
     providers: set[str] = set()
     for provider in config.provider:
         if provider.id in providers:
@@ -207,6 +260,7 @@ def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
             for builtin in provider.tools:
                 specs.append(replace(BUILTIN_SPECS[builtin], provider=provider.id))
         elif isinstance(provider, HostCliProvider):
+            commands.append(_command(path, provider))
             specs.append(
                 _spec(
                     path,
@@ -250,7 +304,7 @@ def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
         if spec.name in names:
             _fail(path, f"tool {spec.name!r} is declared twice")
         names.add(spec.name)
-    return ToolRegistry(tuple(specs), tuple(servers))
+    return ToolRegistry(tuple(specs), tuple(servers), tuple(commands))
 
 
 def load_registry(path: Path | None) -> ToolRegistry:

@@ -203,14 +203,28 @@ def test_no_config_keeps_the_built_in_tools():
 def test_runner_rejects_unsupported_providers(tmp_path):
     path = tmp_path / "mote.tools.toml"
     path.write_text(
-        '[[provider]]\nid = "shell"\nkind = "host_cli"\nargv = ["echo"]\n'
-        "timeout_s = 1\nmax_output_bytes = 1024\n"
+        '[[provider]]\nid = "github"\nkind = "mcp_http"\nurl = "https://example.test"\n'
+        'allow = ["list_issues"]\n'
     )
     settings = Settings(
         "postgresql+asyncpg://unused:unused@localhost/unused", tmp_path, "model", "image", path
     )
-    with pytest.raises(ToolConfigError, match="host_cli providers are not supported yet"):
+    with pytest.raises(ToolConfigError, match="mcp_http providers are not supported yet"):
         runtime.SandboxRunner(settings, None, tools=load_registry(settings.tools_path))
+
+
+def test_runner_accepts_a_host_cli_provider(tmp_path):
+    path = tmp_path / "mote.tools.toml"
+    path.write_text(
+        '[[provider]]\nid = "shell"\nkind = "host_cli"\nargv = ["echo"]\n'
+        "timeout_s = 1\nmax_output_bytes = 1024\n"
+    )
+    registry = load_registry(path)
+    settings = Settings(
+        "postgresql+asyncpg://unused:unused@localhost/unused", tmp_path, "model", "image", path
+    )
+    # The runner accepts it: the command runs when the model calls the tool.
+    assert runtime.SandboxRunner(settings, None, tools=registry).tools is registry
 
 
 def test_a_stdio_provider_is_registered_as_a_server_the_host_can_start(tmp_path):

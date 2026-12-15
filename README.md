@@ -52,8 +52,8 @@ is the behavior before the registry existed. Set `MOTE_TOOLS` to a TOML file to 
 a subset, and to declare the effect, approval, grant and dedupe policy of each tool.
 See [the example config](docs/mote.tools.example.toml).
 
-`builtin` and `mcp_stdio` providers run today. A worker configured with `mcp_http` or
-`host_cli` exits at startup, and so does a bad config, before any job runs.
+`builtin`, `mcp_stdio` and `host_cli` providers run today. A worker configured with
+`mcp_http` exits at startup, and so does a bad config, before any job runs.
 
 ## MCP servers
 
@@ -81,6 +81,41 @@ same job returns the stored result instead of calling the server again. A tool w
 still at least once: a worker that dies between the call and its commit leaves the
 call unrecorded, and the retry repeats it. Mote cannot know whether the server
 already acted.
+
+## Host CLI tools
+
+The sandbox has no network, so a CLI that needs the network or a credential cannot
+run in it. A `host_cli` provider runs one such command on the host instead. Offline
+work stays in the sandbox image.
+
+The provider id is the tool name. Its `argv` is a fixed prefix the operator writes,
+and the model supplies only a list of arguments to append. There is no shell between
+the two, so a quote, a pipe or `$(...)` in an argument reaches the program as text.
+
+Each argument must match one of the provider's `allow_args` patterns over its whole
+length, matched with `re.fullmatch`, so a prefix match is not enough and `.` does not
+match a newline. A provider that lists no pattern accepts no arguments at all. An
+argument that matches nothing is denied `denied_argument_not_allowed` inside
+`control.invoke_tool`, which records the attempt before any process starts. An
+unusable pattern fails at startup, like the rest of a bad config.
+
+The process gets `PATH` and the variables named in `env_from_host`, and nothing else
+of the host environment: not `HOME`, not a variable another provider names. Its
+stdin is closed. Each of stdout and stderr is kept up to `max_output_bytes` and
+decoded as UTF-8, replacing what does not decode; the rest is read and dropped so a
+chatty program cannot fill memory or wedge on a full pipe, and the result sets
+`truncated` to `true`. That output is the tool's answer and is stored on its effect
+row, so do not allow-list an argument that makes a program print a credential.
+
+None of this is a sandbox. The command runs with the worker's own privileges, so
+`argv`, `allow_args` and `env_from_host` are the whole boundary: keep the program
+specific and the patterns narrow.
+
+A command that outruns `timeout_s` is killed and reaped. That attempt is recorded as
+`timeout` with no effect row, so a retry of the job may run it again. A command that
+exits non-zero is a normal result instead: it ran, whatever it printed, so the result
+carries `exit_code`, `stdout` and `stderr` and records its effect like any accepted
+call. Delivery stays at least once, as it is for MCP.
 
 ## Tool grants
 
@@ -156,10 +191,10 @@ See the [event-driven walkthrough](docs/event-driven.md). Run `personal-agent in
 after upgrading to create its additional tables.
 
 A TOML tool registry selects which of those tools the agent gets and records each
-tool's declared effect and approval. It also adds stdio MCP servers, whose
-allow-listed tools the host proxies through the same grants, dedupe and audit log;
-HTTP MCP and host CLI providers validate but do not run yet. Per-tool grants decide
-which registered tools a goal may actually call.
+tool's declared effect and approval. It also adds stdio MCP servers and allow-listed
+host commands, both of which the host runs through the same grants, dedupe and audit
+log; HTTP MCP providers validate but do not run yet. Per-tool grants decide which
+registered tools a goal may actually call.
 
 Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
 servers, agent-created follow-ups, a permission UI, and multi-user management remain

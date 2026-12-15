@@ -363,6 +363,19 @@ def idempotency_key(
     return f"{key}:{sha256(canonical.encode()).hexdigest()}"
 
 
+class ToolTimeout(Exception):
+    """The host stopped a call that ran past the tool's timeout.
+
+    The host raises it; a tool cannot report it for itself. Whether the call did its
+    work before the host stopped it is unknown, so the attempt is recorded as
+    `timeout` with no effect row, and a retry of the job may run it again.
+    """
+
+    def __init__(self, result: dict[str, object]) -> None:
+        super().__init__("the tool call ran past its timeout")
+        self.result = result
+
+
 class Decision(NamedTuple):
     outcome: str
     effect_id: str | None = None
@@ -465,6 +478,9 @@ async def _external_call(
     """Leave the host once. A failure stays in the audit log instead of losing the attempt."""
     try:
         result = await executor(arguments)
+    except ToolTimeout as stopped:
+        # The host stopped it mid-call, so record the attempt and record no effect.
+        return Decision("timeout", result=stopped.result)
     except Exception as error:
         # Whether the call reached the tool is unknown, so record it and record no effect.
         return Decision("failed_tool_error", result={"error": f"{type(error).__name__}: {error}"})
@@ -481,6 +497,7 @@ async def _decide(
     arguments: Mapping[str, object],
     now: datetime | None,
     executor: Executor | None,
+    validate: Validator | None,
 ) -> Decision:
     binding = (
         (await connection.execute(select(bindings).where(bindings.c.job_id == job_id)))
@@ -515,7 +532,9 @@ async def _decide(
         return Decision("denied_stale")
     if not await _granted(connection, spec, goal["id"]):
         return Decision("denied_permission")
-    validator = VALIDATORS.get(spec.name)
+    # A host-run tool brings its own check, such as a CLI's argument allow list. It
+    # runs here, before deduplication and before anything reaches the executor.
+    validator = VALIDATORS.get(spec.name) or validate
     if validator is not None and (invalid := validator(arguments)):
         return Decision(invalid)
     external: Executor | None = None
@@ -574,6 +593,7 @@ async def invoke_tool(
     *,
     now: datetime | None = None,
     executor: Executor | None = None,
+    validate: Validator | None = None,
     malformed: bool = False,
 ) -> dict[str, object]:
     """Authorize and apply one tool call in the same transaction as its audit record.
@@ -584,12 +604,14 @@ async def invoke_tool(
     such as an MCP tool the host proxies, needs an `executor`; without one it is denied.
     A call whose raw arguments did not parse as an object arrives `malformed`, holding
     the raw text, and is recorded as denied without reaching any check or executor.
+    A `validate` callable checks the arguments of one such tool before the executor
+    runs, so a refused call is audited and nothing starts.
     """
     async with engine.begin() as connection:
         if malformed:
             decision = Decision("denied_invalid_arguments")
         else:
-            decision = await _decide(connection, job_id, spec, arguments, now, executor)
+            decision = await _decide(connection, job_id, spec, arguments, now, executor, validate)
         await connection.execute(
             insert(attempts).values(
                 id=str(uuid4()),
