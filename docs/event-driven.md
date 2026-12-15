@@ -3,7 +3,8 @@
 This milestone connects standing goals and calendar events to the real PostgreSQL
 queue, worker, and SandboxAgent. The CLI is a trusted local operator interface;
 it is not an authenticated webhook. The model calls typed Python tools executed
-by the host SDK. MCP is not needed for this path.
+by the host SDK. This path needs no MCP server; a configured one is proxied
+through the same executor, as the [README](../README.md#mcp-servers) describes.
 
 ## Try it
 
@@ -84,6 +85,16 @@ idempotency key, the meeting deadline, and (for notifications) quiet hours, in t
 order. A tool with no grant is denied `denied_permission`; a registered tool the host
 cannot run is denied `denied_unsupported_tool`. Learned memory and event text cannot
 change these grants.
+
+A tool the executor cannot run itself, such as an MCP tool, is called through a host
+executor the runtime supplies, after those checks and never before. A tool whose
+registry entry sets `approval = "always"` is denied `denied_needs_approval` and the
+call never leaves the host. A call that raises is recorded as `failed_tool_error`
+with no effect row, so a failure stays visible in the audit log. The host holds the
+goal row for the length of the call, which keeps one worker's calls ordered. An MCP
+call that gets no reply within 60 seconds fails as `failed_tool_error`, so a hung
+server cannot hold that row for ever.
+
 Quiet hours are currently fixed at 18:00–08:00 Asia/Singapore. Notifications during
 that interval are suppressed and logged, not rescheduled. Timing uses PostgreSQL's
 clock in normal operation; the executor accepts a trusted test-clock override that
@@ -105,8 +116,12 @@ calendar revision for a new update. Effects and their audit record commit togeth
 Ingestion likewise commits the event, state change, and task together.
 
 This provides duplicate suppression for local PostgreSQL effects, including a crash
-after an effect commits and before the job completes. External delivery is not
-implemented and would need provider idempotency/reconciliation. Single-worker and
+after an effect commits and before the job completes. A proxied MCP call stores the
+server's result on the same effect row, so a rerun of the job returns that result
+instead of calling the server again. That suppression starts only once the call
+commits: a worker that dies between the call and the commit leaves it unrecorded, and
+the rerun calls the server a second time. External delivery is therefore at least
+once, and exactly-once delivery would still need provider idempotency/reconciliation. Single-worker and
 shared-workspace restrictions still apply. Row locks prevent the event ingester
 from changing a task while the worker claims it; they do not solve ownership loss
 on database disconnect.
@@ -121,8 +136,12 @@ The integration gate covers event deduplication/coalescing, concurrent delivery,
 actual SDK tool invocation, missing and global grants, read auditing, quiet hours,
 stale execution, notification ordering, concurrent duplicate actions, pausing,
 process-crash recovery after a committed notification, and the migration of a database
-that still carried `allow_notify`. They also check that the migrated schema leaves
-Alembic autogenerate nothing to propose. These tests use PostgreSQL and an injected
+that still carried `allow_notify`. A fake stdio MCP server in `tests/` covers the
+proxy path: an allow-listed read, a tool the config omits never reaching the model,
+an ungranted external call the server never sees, a rerun answered from the stored
+result, an approval-gated tool refused before the call, and the host variables the
+server process does and does not receive. They also check that the migrated schema
+leaves Alembic autogenerate nothing to propose. These tests use PostgreSQL and an injected
 runner without paid model calls.
 
 The CLI integration journey creates a goal, submits a calendar event and its

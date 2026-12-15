@@ -1657,6 +1657,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
+    { name = "mcp" },
     { name = "openai-agents", extra = ["docker", "sqlalchemy"] },
     { name = "python-dotenv" },
 ]
@@ -1678,6 +1679,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.16,<2" },
     { name = "hud", marker = "extra == 'eval'", specifier = "==0.6.24" },
+    { name = "mcp", specifier = ">=2.3,<3" },
     { name = "openai-agents", extras = ["sqlalchemy", "docker"], specifier = "==0.27.0" },
     { name = "python-dotenv", specifier = ">=1.2,<2" },
 ]

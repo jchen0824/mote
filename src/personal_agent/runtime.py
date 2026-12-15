@@ -1,8 +1,12 @@
+import json
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from agents import Runner, Tool, function_tool
+from agents import FunctionTool, Runner, Tool, function_tool
 from agents.extensions.memory import SQLAlchemySession
 from agents.run import RunConfig
 from agents.sandbox import (
@@ -18,14 +22,23 @@ from agents.sandbox.sandboxes.docker import (
     DockerSandboxClientOptions,
     DockerSandboxSessionState,
 )
+from agents.tool_context import ToolContext
 from docker import from_env
+from mcp import Client, StdioServerParameters
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
 from .models import Job
-from .tools import NO_TOOLS, ToolConfigError, ToolRegistry, ToolSpec
+from .tools import NO_TOOLS, McpServer, ToolConfigError, ToolRegistry, ToolSpec
+
+# Kinds the host can actually run. mcp_http and host_cli still fail at startup.
+SUPPORTED_KINDS = ("builtin", "mcp_stdio")
+# A server could page its listing; read every page before checking the allow list.
+MAX_TOOL_PAGES = 20
+# A hung server must not hold the goal row lock for ever; a timeout fails the call.
+MCP_TIMEOUT_S = 60.0
 
 
 def save_state(path: Path, state: BaseModel) -> None:
@@ -33,6 +46,100 @@ def save_state(path: Path, state: BaseModel) -> None:
     temporary.write_text(state.model_dump_json())
     temporary.chmod(0o600)
     temporary.replace(path)
+
+
+@dataclass(frozen=True)
+class RemoteTool:
+    """One allow-listed MCP tool and the live connection that reaches it."""
+
+    client: Client
+    name: str
+    description: str
+    schema: dict[str, Any]
+
+
+def host_env(server: McpServer) -> dict[str, str]:
+    """Collect the named host variables for one server process, and nothing else.
+
+    The stdio client merges these over a minimal inherited environment (PATH and
+    friends), so the server sees no other host variable. Values never leave this
+    dictionary: not into the sandbox, the registry, a tool schema, or a log line.
+    """
+    environment = {}
+    for name in server.env_from_host:
+        value = os.environ.get(name)
+        if value is None:
+            raise ToolConfigError(
+                f"provider {server.provider!r}: host environment variable {name} is not set"
+            )
+        environment[name] = value
+    return environment
+
+
+def unwrap_group(error: BaseException) -> BaseException:
+    """Recover the single cause anyio's task groups wrap around a connected server."""
+    while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+        error = error.exceptions[0]
+    return error
+
+
+@asynccontextmanager
+async def mcp_tools(registry: ToolRegistry) -> AsyncIterator[dict[str, RemoteTool]]:
+    """Hold the registry's MCP servers open for the length of the block.
+
+    The stdio transport runs each server in an anyio task group, which wraps anything
+    raised inside this block in an exception group. Unwrapping keeps the worker's error
+    handling, and a configuration failure, as readable as they are without MCP servers.
+    """
+    try:
+        async with AsyncExitStack() as stack:
+            yield await connect_servers(stack, registry)
+    except BaseExceptionGroup as group:
+        raise unwrap_group(group) from None
+
+
+async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict[str, RemoteTool]:
+    """Start each configured MCP server and keep only its allow-listed tools.
+
+    The stack owns every connection, so leaving the caller's `async with` closes the
+    server processes. A tool named in `allow` that the server does not offer is a
+    configuration error, not a silently missing tool.
+    """
+    remote: dict[str, RemoteTool] = {}
+    for server in registry.servers:
+        client = await stack.enter_async_context(
+            Client(
+                StdioServerParameters(
+                    command=server.command,
+                    args=list(server.args),
+                    env=host_env(server),
+                ),
+                read_timeout_seconds=MCP_TIMEOUT_S,
+            )
+        )
+        offered = {}
+        cursor = None
+        for _ in range(MAX_TOOL_PAGES):
+            page = await client.list_tools(cursor=cursor)
+            offered.update({tool.name: tool for tool in page.tools})
+            cursor = page.next_cursor
+            if cursor is None:
+                break
+        missing = sorted(set(server.allow) - set(offered))
+        if missing:
+            raise ToolConfigError(
+                f"provider {server.provider!r}: the server does not offer {missing}"
+            )
+        for name in server.allow:
+            tool = offered[name]
+            remote[f"{server.provider}__{name}"] = RemoteTool(
+                client=client,
+                name=name,
+                # Server text reaches the model; it is data from the server, not the host.
+                description=tool.description or f"{name} on the {server.provider} MCP server.",
+                schema=tool.input_schema,
+            )
+    return remote
 
 
 class SandboxRunner:
@@ -43,11 +150,13 @@ class SandboxRunner:
         output_type: type[BaseModel] | None = None,
         tools: ToolRegistry = NO_TOOLS,
     ):
-        # Phase 1 resolves the registry but still runs only the built-in tools, so an
-        # unsupported provider fails the worker at startup instead of mid-job.
-        unsupported = [spec.kind for spec in tools.specs if spec.kind != "builtin"]
+        # A provider the host cannot run, or a named host variable it cannot read,
+        # fails the worker at startup instead of mid-job.
+        unsupported = [spec.kind for spec in tools.specs if spec.kind not in SUPPORTED_KINDS]
         if unsupported:
             raise ToolConfigError(f"{unsupported[0]} providers are not supported yet")
+        for server in tools.servers:
+            host_env(server)
         self.settings = settings
         self.engine = engine
         self.output_type = output_type
@@ -56,6 +165,14 @@ class SandboxRunner:
     async def __call__(self, job: Job) -> str:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
             raise ValueError("Set OPENAI_API_KEY and OPENAI_MODEL before running agent jobs")
+        # The host owns every MCP connection for the length of one job: it starts the
+        # servers here, gives the agent proxy tools that go through control.invoke_tool,
+        # and closes the server processes when the job ends.
+        async with mcp_tools(self.tools) as remote:
+            result = await self._run(job, remote)
+        return result
+
+    async def _run(self, job: Job, remote: Mapping[str, RemoteTool]) -> str:
         directory = self.settings.data_dir
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         state_path = directory / "sandbox.json"
@@ -81,7 +198,7 @@ class SandboxRunner:
                 name="Personal assistant",
                 model=self.settings.model,
                 output_type=self.output_type,
-                tools=await build_tools(self.tools, self.engine, job["id"]),
+                tools=await build_tools(self.tools, self.engine, job["id"], remote),
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
                     "Use persistent memory for user preferences and lessons. "
@@ -129,20 +246,63 @@ class SandboxRunner:
             docker.close()
 
 
-async def build_tools(registry: ToolRegistry, engine: AsyncEngine, job_id: str) -> list[Tool]:
-    """Give the agent the registered built-in tools, built by the host for this job."""
+def proxy_tool(
+    engine: AsyncEngine, job_id: str, spec: ToolSpec, remote: RemoteTool
+) -> FunctionTool:
+    """Expose one MCP tool through `control.invoke_tool`, so it is granted and audited."""
+
+    async def execute(arguments: Mapping[str, object]) -> dict[str, object]:
+        result = await remote.client.call_tool(remote.name, dict(arguments))
+        return result.model_dump(
+            mode="json", include={"content", "structured_content", "is_error"}, exclude_none=True
+        )
+
+    async def on_invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            # Malformed arguments are the model's to fix; they reach no server.
+            return {"outcome": "denied_invalid_arguments"}
+        return await control.invoke_tool(engine, job_id, spec, parsed, executor=execute)
+
+    return FunctionTool(
+        name=spec.name,
+        description=remote.description,
+        params_json_schema=remote.schema,
+        on_invoke_tool=on_invoke,
+        # The schema is the server's, so it need not meet the stricter provider rules.
+        strict_json_schema=False,
+    )
+
+
+async def build_tools(
+    registry: ToolRegistry,
+    engine: AsyncEngine,
+    job_id: str,
+    remote: Mapping[str, RemoteTool] | None = None,
+) -> list[Tool]:
+    """Give the agent the registered built-in tools and MCP proxies, built for this job."""
+    connected = remote or {}
     specs = {spec.name: spec for spec in registry.specs if spec.kind == "builtin"}
-    if not specs:
+    proxies = [spec for spec in registry.specs if spec.name in connected]
+    if not specs and not proxies:
         return []
-    return await event_tools(engine, job_id, specs)
+    if await control.read_goal(engine, job_id) is None:
+        # Nothing the host binds can act for a job with no goal binding.
+        return []
+    tools = await event_tools(engine, job_id, specs) if specs else []
+    return tools + [proxy_tool(engine, job_id, spec, connected[spec.name]) for spec in proxies]
 
 
 async def event_tools(
     engine: AsyncEngine, job_id: str, specs: Mapping[str, ToolSpec]
 ) -> list[Tool]:
-    """Bind authority on the host; the model cannot supply identity, time, or grants."""
-    if await control.read_goal(engine, job_id) is None:
-        return []
+    """Bind authority on the host; the model cannot supply identity, time, or grants.
+
+    `build_tools` has already checked that the job is bound to a goal.
+    """
 
     @function_tool(failure_error_function=None)
     async def read_goal() -> dict[str, object]:

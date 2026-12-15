@@ -52,9 +52,35 @@ is the behavior before the registry existed. Set `MOTE_TOOLS` to a TOML file to 
 a subset, and to declare the effect, approval, grant and dedupe policy of each tool.
 See [the example config](docs/mote.tools.example.toml).
 
-Only `builtin` providers run today. The file format already covers MCP and host CLI
-providers so their policy can be reviewed, but a worker configured with one of those
-exits at startup. A bad config fails the same way, before any job runs.
+`builtin` and `mcp_stdio` providers run today. A worker configured with `mcp_http` or
+`host_cli` exits at startup, and so does a bad config, before any job runs.
+
+## MCP servers
+
+An `mcp_stdio` provider adds one MCP server. The host starts it for the length of a
+job, lists its tools, and gives the agent one proxy tool per name in `allow`, so a
+tool the server offers but the config does not list never reaches the model. The
+model-facing schema is the server's own `inputSchema`, and its description is the
+server's text: treat both as data from the server.
+
+Every proxied call goes through `control.invoke_tool` like a built-in one. It is
+checked against `agent_grants`, deduplicated by the host-derived idempotency key,
+and recorded in `agent_action_attempts` whether it is allowed or denied. Mote does
+not hand the servers to the SDK's own `mcp_servers` path, so no MCP call bypasses
+that gate. A tool whose config sets `approval = "always"` is denied
+`denied_needs_approval` and never reaches the server; operator approval is not built.
+
+`env_from_host` names the host variables one server process receives, on top of a
+minimal inherited environment such as `PATH`. Nothing else of the host environment
+reaches it, the values never reach the sandbox or the audit log, and a missing
+variable fails at startup naming the variable, not its value.
+
+A tool with an effect records that effect with the server's result, so rerunning the
+same job returns the stored result instead of calling the server again. A tool with
+`effect = "none"` records no effect, so a rerun reads again on purpose. Delivery is
+still at least once: a worker that dies between the call and its commit leaves the
+call unrecorded, and the retry repeats it. Mote cannot know whether the server
+already acted.
 
 ## Tool grants
 
@@ -130,11 +156,14 @@ See the [event-driven walkthrough](docs/event-driven.md). Run `personal-agent in
 after upgrading to create its additional tables.
 
 A TOML tool registry selects which of those tools the agent gets and records each
-tool's declared effect and approval; MCP and host CLI providers validate but do not
-run yet. Per-tool grants decide which registered tools a goal may actually call.
+tool's declared effect and approval. It also adds stdio MCP servers, whose
+allow-listed tools the host proxies through the same grants, dedupe and audit log;
+HTTP MCP and host CLI providers validate but do not run yet. Per-tool grants decide
+which registered tools a goal may actually call.
 
-Remote event ingestion, real connector delivery, agent-created follow-ups, a
-permission UI, and multi-user management remain future work.
+Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
+servers, agent-created follow-ups, a permission UI, and multi-user management remain
+future work.
 
 The research CLI includes a meeting-reschedule episode, a no-action episode, three
 wake policies, and a local HUD bridge. Run the deterministic reference actor with

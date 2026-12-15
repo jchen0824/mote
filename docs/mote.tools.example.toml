@@ -1,6 +1,6 @@
 # Example tool registry. Point MOTE_TOOLS at a copy of this file to use it.
-# Phase 1 loads and validates every provider below, but only builtin providers run.
-# A worker configured with any other kind fails at startup.
+# builtin and mcp_stdio providers run. mcp_http and host_cli validate here, so their
+# policy can be reviewed, but a worker configured with one fails at startup.
 
 # The three host-built tools. This provider alone matches the default with no config.
 [[provider]]
@@ -8,22 +8,37 @@ id = "core"
 kind = "builtin"
 tools = ["read_goal", "save_brief", "notify"]
 
-# An MCP server over stdio. allow is required: the server cannot widen its own reach.
-# Tool names are prefixed with the provider id, so this exposes github__list_issues.
+# An MCP server over stdio. The host starts this command for the length of a job,
+# lists its tools, and exposes one proxy tool per name in allow, so the server cannot
+# widen its own reach. Tool names are prefixed with the provider id, so this exposes
+# github__list_issues. A name in allow that the server does not offer is an error.
+# Every proxied call goes through the same grants, dedupe and audit log as a built-in
+# tool; Mote never hands the server to the SDK's own mcp_servers path.
 [[provider]]
 id = "github"
 kind = "mcp_stdio"
 command = "gh-mcp"
 args = ["--stdio"]
+# The only host variables this server process receives, on top of a minimal
+# inherited environment such as PATH. The values never reach the sandbox or the
+# audit log. A variable missing from the host fails the worker at startup.
 env_from_host = ["GITHUB_TOKEN"]
 allow = ["list_issues", "comment"]
+# effect = "none" records no effect row, so a rerun of the same job reads again.
 default_effect = "none"
 
 # A tool that leaves the host needs an explicit approval; there is no implicit default.
 # grant defaults to "goal" for a tool with an effect, so `personal-agent grant
 # github__comment --goal GOAL_ID` must run before the agent may call it. dedupe
-# "arguments" gives each distinct call its own idempotency key.
+# "arguments" gives each distinct call its own idempotency key, and the server's
+# result is stored with the effect, so a rerun of the job answers from that record
+# instead of calling again. Delivery is still at least once: a worker that dies
+# between the call and its commit leaves the call unrecorded, and the retry repeats it.
 [provider.tools.comment]
 effect = "external"
-approval = "always"
+approval = "never"
 dedupe = "arguments"
+
+# Setting approval = "always" on a tool instead is accepted by the config and refused
+# at call time with denied_needs_approval until operator approval exists. The call
+# never leaves the host, so a tool configured that way cannot be used yet.
