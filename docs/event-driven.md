@@ -79,10 +79,13 @@ host process. The sandbox retains filesystem/shell/memory access with networking
 disabled and no host Docker socket or connector credentials mounted.
 
 Every tool call enters the same executor, `control.invoke_tool`. It rechecks job
-state, goal activity, current revision, the tool's grant, per-tool validation, the
+state, goal activity, current revision, the tool's grant, the operator's approval
+for tools that require one, per-tool validation, the
 idempotency key, the meeting deadline, and (for notifications) quiet hours, in that
 order. A tool with no grant is denied `denied_permission`; a registered tool the host
-cannot run is denied `denied_unsupported_tool`. Learned memory and event text cannot
+cannot run is denied `denied_unsupported_tool`; a call that requires approval and
+has no approved request for the same job, tool and arguments is denied
+`denied_approval_required`. Learned memory and event text cannot
 change these grants.
 Quiet hours are currently fixed at 18:00–08:00 Asia/Singapore. Notifications during
 that interval are suppressed and logged, not rescheduled. Timing uses PostgreSQL's
@@ -95,7 +98,9 @@ is never exposed in the tool schema.
 scoped to a goal or to every goal; `agent_events` records delivery and wake decisions;
 `agent_event_jobs` binds queued work to a goal revision. `agent_effects` holds briefs
 and the local notification outbox; `agent_action_attempts` records accepted, denied,
-suppressed, duplicate, and read requests, each with the tool name and its arguments.
+suppressed, duplicate, and read requests, each with the tool name and its arguments,
+and calls the operator denied as `denied_by_operator`. `agent_paused_runs` and
+`agent_approvals` hold a paused run's SDK state and the decision on each paused call.
 
 The server derives effect identity from `(goal_id, revision, tool)`, and appends a
 hash of the arguments for a tool whose registry entry sets `dedupe = "arguments"`.

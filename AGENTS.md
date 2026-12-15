@@ -12,7 +12,7 @@ workspace and learned memory. See [research direction](docs/research.md).
 
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
-executor, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
+executor, operator approval pauses that resume after a worker restart, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
 execution, a web UI, connectors, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
@@ -114,8 +114,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   permissions. Local notification records are not external delivery.
 - `tools.py`: the tool registry read from `MOTE_TOOLS`, or the built-in tools when it is
   unset. It parses and validates config only; it cannot import the SDK, Docker, HUD,
-  runtime, or CLI. `control.py` enforces a spec's `grant` and `dedupe`; a declared
-  effect or approval still enforces nothing by itself.
+  runtime, or CLI. `control.py` enforces a spec's `grant`, `approval` and `dedupe`; a
+  declared effect still enforces nothing by itself.
 - `runtime.py`: Agents SDK, typed event tools, and Docker integration. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
   sandbox adapter, local HUD bridge, and experiment CLI. The convention check also

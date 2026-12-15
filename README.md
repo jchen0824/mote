@@ -76,6 +76,25 @@ Databases created before grants existed keep `agent_goals.allow_notify`. Run
 baseline revision and upgraded, which turns every `allow_notify` goal into a notify
 grant. Running it again changes nothing.
 
+## Approvals
+
+A tool whose registry entry sets `approval = "always"` pauses the run before each
+call. The job moves to `waiting_approval`, its SDK run state is saved in
+`agent_paused_runs`, and each paused call waits in `agent_approvals` with its tool
+name and arguments. The worker skips the job until every call has a decision.
+
+```sh
+uv run personal-agent approvals
+uv run personal-agent approve APPROVAL_ID
+uv run personal-agent deny APPROVAL_ID
+```
+
+After the last decision the job is queued again, and the next worker resumes the
+saved run, after a worker restart too. An approved call runs; a denied call never
+runs, is recorded as `denied_by_operator`, and the model is told the operator
+refused it. An approval covers one job, tool and set of arguments: the executor
+denies a call with other arguments as `denied_approval_required`.
+
 ## Schema migrations
 
 `personal-agent init` applies the Alembic revisions in
@@ -130,8 +149,9 @@ See the [event-driven walkthrough](docs/event-driven.md). Run `personal-agent in
 after upgrading to create its additional tables.
 
 A TOML tool registry selects which of those tools the agent gets and records each
-tool's declared effect and approval; MCP and host CLI providers validate but do not
-run yet. Per-tool grants decide which registered tools a goal may actually call.
+tool's declared effect; MCP and host CLI providers validate but do not run yet.
+Per-tool grants decide which registered tools a goal may actually call, and a tool
+that requires approval pauses its job until the operator approves or denies the call.
 
 Remote event ingestion, real connector delivery, agent-created follow-ups, a
 permission UI, and multi-user management remain future work.
