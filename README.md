@@ -118,6 +118,11 @@ exits non-zero is a normal result instead: it ran, whatever it printed, so the r
 carries `exit_code`, `stdout` and `stderr` and records its effect like any accepted
 call. Delivery stays at least once, as it is for MCP.
 
+CI runs a host CLI tool end to end in `tests/test_host_cli_e2e.py`: `init`, `goal`,
+`grant`, `event` and `work` through the Docker sandbox, with a stand-in program on the
+host. Only the model is scripted, so CI makes no paid model call; a live model run is
+still a separate check.
+
 ## Tool grants
 
 A registered tool still needs a grant before the agent may call it. Grants are rows
