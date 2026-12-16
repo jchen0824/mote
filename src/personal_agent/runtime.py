@@ -294,7 +294,9 @@ async def read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[str, bo
         kept += chunk[:room]
         cut = cut or len(chunk) > room
     # A cap can split a character, so decoding replaces the remnant instead of failing.
-    return kept.decode(errors="replace"), cut
+    # PostgreSQL's JSONB rejects NUL, and the result is stored after the command ran, so
+    # a NUL becomes U+FFFD; otherwise the audit row and its dedupe record would be lost.
+    return kept.decode(errors="replace").replace("\x00", "\ufffd"), cut
 
 
 def kill_group(process: asyncio.subprocess.Process) -> None:

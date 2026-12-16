@@ -102,7 +102,8 @@ unusable pattern fails at startup, like the rest of a bad config.
 The process gets `PATH` and the variables named in `env_from_host`, and nothing else
 of the host environment: not `HOME`, not a variable another provider names. Its
 stdin is closed. Each of stdout and stderr is kept up to `max_output_bytes` and
-decoded as UTF-8, replacing what does not decode; the rest is read and dropped so a
+decoded as UTF-8, replacing what does not decode and any NUL byte (PostgreSQL cannot
+store NUL in JSON) with U+FFFD; the rest is read and dropped so a
 chatty program cannot fill memory or wedge on a full pipe, and the result sets
 `truncated` to `true`. That output is the tool's answer and is stored on its effect
 row, so do not allow-list an argument that makes a program print a credential.

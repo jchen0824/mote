@@ -36,7 +36,7 @@ def command(allow_args=(".*",), timeout_s=10.0, max_output_bytes=4096):
 
 
 def write_config(tmp_path, journal):
-    """Four providers over one fake CLI; the fixed argv prefix picks its behaviour."""
+    """Providers over one fake CLI; the fixed argv prefix picks its behaviour."""
     path = tmp_path / "mote.tools.toml"
 
     def provider(name, mode, allow_args, extra=""):
@@ -66,6 +66,8 @@ def write_config(tmp_path, journal):
         + provider("loud", "flood", [], "timeout_s = 10\nmax_output_bytes = 1024\n")
         + "\n"
         + provider("broken", "fail", [], "timeout_s = 10\nmax_output_bytes = 4096\n")
+        + "\n"
+        + provider("records", "nul", [], "timeout_s = 10\nmax_output_bytes = 4096\n")
     )
     return path
 
@@ -341,6 +343,41 @@ def test_output_over_the_cap_is_cut_and_marked(database, tmp_path, monkeypatch):
                 return "done"
 
             assert await run_once(engine, runner)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_nul_bytes_in_output_are_replaced_so_the_result_can_be_stored(
+    database, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    journal = tmp_path / "journal.jsonl"
+    registry = load_registry(write_config(tmp_path, journal))
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            goal, _ = await goal_and_job(engine)
+            await control.grant(engine, "records", goal)
+
+            async def runner(job):
+                tools = await tools_for(registry, engine, job["id"])
+                accepted = await call(tools, "records", {"args": []})
+                # PostgreSQL's JSONB refuses NUL; storing it would roll back the audit.
+                assert accepted["outcome"] == "accepted"
+                assert accepted["result"]["stdout"] == "first\ufffdsecond\ufffd"
+                assert accepted["result"]["stderr"] == "warn\ufffd"
+                again = await call(tools, "records", {"args": []})
+                assert again["outcome"] == "duplicate"
+                assert again["result"] == accepted["result"]
+                return "done"
+
+            assert await run_once(engine, runner)
+            # The stored result answered the repeat, so the program ran once.
+            assert len(runs(journal)) == 1
         finally:
             await engine.dispose()
 

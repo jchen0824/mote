@@ -41,6 +41,9 @@ elif MODE == "spawn":
 elif MODE == "flood":
     print("o" * 5000)
     print("e" * 5000, file=sys.stderr)
+elif MODE == "nul":
+    sys.stdout.write("first\x00second\x00")
+    sys.stderr.write("warn\x00")
 elif MODE == "fail":
     print("the note is already archived", file=sys.stderr)
     sys.exit(3)
