@@ -32,6 +32,17 @@ in `env_from_host` inside the server process: never in the sandbox, the registry
 tool schema, an effect row or a log line. An external call that committed is
 suppressed on a rerun by the stored effect result; one that did not is repeated.
 
+A `host_cli` provider is the same path for a command the sandbox cannot run, because
+its network is off. The host runs the provider's fixed `argv` with
+`create_subprocess_exec`, so no shell sees an argument, with stdin closed and with
+only `PATH` and the named host variables in its environment. The model may only
+append arguments, and `tools.denied_argument` checks each against the compiled
+`allow_args` as that tool's validation inside `invoke_tool`, so a refused argument
+is audited and starts no process. Keep that check in the audited path, not in the
+executor. A command killed at `timeout_s` is reaped and recorded as `timeout` with
+no effect row; a non-zero exit is the program's own answer and records its effect.
+Cap each output stream at `max_output_bytes`, drain the rest, and set `truncated`.
+
 Permission lives in `agent_grants`, keyed by tool and by goal or by every goal. Adding
 a tool means adding its spec, its grant, and whatever per-tool validation and policy
 checks `control.py` applies before it records an effect. Grants cannot be read or

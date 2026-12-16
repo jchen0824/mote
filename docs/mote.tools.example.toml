@@ -1,5 +1,5 @@
 # Example tool registry. Point MOTE_TOOLS at a copy of this file to use it.
-# builtin and mcp_stdio providers run. mcp_http and host_cli validate here, so their
+# builtin, mcp_stdio and host_cli providers run. mcp_http validates here, so its
 # policy can be reviewed, but a worker configured with one fails at startup.
 
 # The three host-built tools. This provider alone matches the default with no config.
@@ -42,3 +42,39 @@ dedupe = "arguments"
 # Setting approval = "always" on a tool instead is accepted by the config and refused
 # at call time with denied_needs_approval until operator approval exists. The call
 # never leaves the host, so a tool configured that way cannot be used yet.
+
+# A command on the host, for a CLI that needs the network or a credential and so
+# cannot run in the sandbox, whose network is off. The provider id is the tool name,
+# so this exposes one tool called issues. The model supplies a list of arguments and
+# nothing else: the host owns the program, its working directory and its environment.
+[[provider]]
+id = "issues"
+kind = "host_cli"
+# The fixed prefix of the command line. No shell runs, so the program receives every
+# argument literally: a quote, a pipe or $(...) in an argument is just text to it.
+argv = ["gh", "issue", "list"]
+# Each argument the model adds must match one of these patterns over its whole
+# length (re.fullmatch), so a prefix match is not enough and "." does not match a
+# newline. With no pattern listed the tool accepts no arguments at all. An argument
+# that matches nothing is denied as denied_argument_not_allowed and recorded in
+# agent_action_attempts before any process starts.
+allow_args = ["--label=[a-z-]+", "--limit=[0-9]{1,3}"]
+# The command is killed when it runs longer than this, and the attempt is recorded
+# as timeout with no effect row, so a retry of the job may run it again.
+timeout_s = 30
+# Each of stdout and stderr is kept up to this many bytes; the rest is read and
+# dropped, and the result sets truncated = true.
+max_output_bytes = 65536
+# The only host variables this process receives, on top of PATH. Nothing else of the
+# host environment reaches it, not HOME and not a variable another provider names.
+# A program that needs more gets it by being named here. The values never reach the
+# sandbox or the audit log, and a missing variable fails the worker at startup.
+env_from_host = ["GH_TOKEN"]
+# A command that leaves the host needs an explicit approval, like any external tool.
+# The process ran whatever it answers, so a non-zero exit is a normal result carrying
+# exit_code, stdout and stderr, and it records its effect. Only the host's own
+# timeout records none. Delivery is at least once for the same reason as MCP: a
+# worker that dies between the call and its commit leaves the call unrecorded.
+effect = "external"
+approval = "never"
+dedupe = "arguments"

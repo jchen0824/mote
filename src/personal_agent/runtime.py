@@ -1,7 +1,10 @@
+import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+import shlex
+import signal
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,14 +34,32 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from . import control
 from .config import Settings
 from .models import Job
-from .tools import NO_TOOLS, McpServer, ToolConfigError, ToolRegistry, ToolSpec
+from .tools import (
+    NO_TOOLS,
+    HostCommand,
+    ToolConfigError,
+    ToolRegistry,
+    ToolSpec,
+    denied_argument,
+)
 
-# Kinds the host can actually run. mcp_http and host_cli still fail at startup.
-SUPPORTED_KINDS = ("builtin", "mcp_stdio")
+# Kinds the host can actually run. mcp_http still fails at startup.
+SUPPORTED_KINDS = ("builtin", "mcp_stdio", "host_cli")
 # A server could page its listing; read every page before checking the allow list.
 MAX_TOOL_PAGES = 20
 # A hung server must not hold the goal row lock for ever; a timeout fails the call.
 MCP_TIMEOUT_S = 60.0
+# How long to wait for a killed command to be reaped before giving up on it.
+REAP_TIMEOUT_S = 5.0
+# How much of a CLI's output the host takes at a time while it applies the cap.
+READ_CHUNK = 64 * 1024
+# The model asks for one CLI call as a list of arguments; the host owns the program.
+CLI_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"args": {"type": "array", "items": {"type": "string"}}},
+    "required": ["args"],
+    "additionalProperties": False,
+}
 
 
 def save_state(path: Path, state: BaseModel) -> None:
@@ -58,22 +79,34 @@ class RemoteTool:
     schema: dict[str, Any]
 
 
-def host_env(server: McpServer) -> dict[str, str]:
-    """Collect the named host variables for one server process, and nothing else.
+def host_env(provider: str, names: Sequence[str]) -> dict[str, str]:
+    """Collect the named host variables for one child process, and nothing else.
 
-    The stdio client merges these over a minimal inherited environment (PATH and
-    friends), so the server sees no other host variable. Values never leave this
-    dictionary: not into the sandbox, the registry, a tool schema, or a log line.
+    An MCP stdio client merges these over a minimal inherited environment (PATH and
+    friends); a host CLI gets them on top of `cli_env`'s own minimal environment. So
+    neither child sees another host variable. Values never leave this dictionary: not
+    into the sandbox, the registry, a tool schema, or a log line.
     """
     environment = {}
-    for name in server.env_from_host:
+    for name in names:
         value = os.environ.get(name)
         if value is None:
             raise ToolConfigError(
-                f"provider {server.provider!r}: host environment variable {name} is not set"
+                f"provider {provider!r}: host environment variable {name} is not set"
             )
         environment[name] = value
     return environment
+
+
+def cli_env(command: HostCommand) -> dict[str, str]:
+    """The whole environment of one CLI process: PATH, plus the variables named.
+
+    A program that needs more of the host, such as HOME or a certificate bundle,
+    gets it by being named in `env_from_host`, never by inheriting it.
+    """
+    return {"PATH": os.environ.get("PATH", os.defpath)} | host_env(
+        command.provider, command.env_from_host
+    )
 
 
 def unwrap_group(error: BaseException) -> BaseException:
@@ -112,7 +145,7 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
                 StdioServerParameters(
                     command=server.command,
                     args=list(server.args),
-                    env=host_env(server),
+                    env=host_env(server.provider, server.env_from_host),
                 ),
                 read_timeout_seconds=MCP_TIMEOUT_S,
             )
@@ -156,7 +189,9 @@ class SandboxRunner:
         if unsupported:
             raise ToolConfigError(f"{unsupported[0]} providers are not supported yet")
         for server in tools.servers:
-            host_env(server)
+            host_env(server.provider, server.env_from_host)
+        for command in tools.commands:
+            host_env(command.provider, command.env_from_host)
         self.settings = settings
         self.engine = engine
         self.output_type = output_type
@@ -246,6 +281,126 @@ class SandboxRunner:
             docker.close()
 
 
+async def read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[str, bool]:
+    """Keep the first `limit` bytes of one stream and drain the rest.
+
+    Draining matters: a program whose pipe fills stops writing and never exits, and
+    the host would wait for it until the timeout. Nothing beyond the cap is held.
+    """
+    kept = bytearray()
+    cut = False
+    while chunk := await stream.read(READ_CHUNK):
+        room = max(limit - len(kept), 0)
+        kept += chunk[:room]
+        cut = cut or len(chunk) > room
+    # A cap can split a character, so decoding replaces the remnant instead of failing.
+    # PostgreSQL's JSONB rejects NUL, and the result is stored after the command ran, so
+    # a NUL becomes U+FFFD; otherwise the audit row and its dedupe record would be lost.
+    return kept.decode(errors="replace").replace("\x00", "\ufffd"), cut
+
+
+def kill_group(process: asyncio.subprocess.Process) -> None:
+    """Kill a command and every program it started in its process group."""
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+async def run_command(command: HostCommand, arguments: Mapping[str, object]) -> dict[str, object]:
+    """Run one allow-listed CLI on the host, and answer with its capped output.
+
+    There is no shell, so the program receives every argument literally. The
+    arguments passed the provider's allow list in `control.invoke_tool` before this
+    runs, and a process that outlives the timeout is killed and reaped.
+    """
+    raw = arguments.get("args")
+    args = [str(value) for value in raw] if isinstance(raw, list) else []
+    process = await asyncio.create_subprocess_exec(
+        *command.argv,
+        *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=cli_env(command),
+        # Its own process group, so a timeout can kill every program it started; a
+        # descendant left holding the pipes would otherwise block the job.
+        start_new_session=True,
+    )
+    assert process.stdout is not None and process.stderr is not None
+    try:
+        async with asyncio.timeout(command.timeout_s):
+            (out, out_cut), (error, error_cut) = await asyncio.gather(
+                read_capped(process.stdout, command.max_output_bytes),
+                read_capped(process.stderr, command.max_output_bytes),
+            )
+            code = await process.wait()
+    except TimeoutError:
+        kill_group(process)
+        # Bounded too: a descendant that left the group could still hold the pipes.
+        with suppress(TimeoutError):
+            async with asyncio.timeout(REAP_TIMEOUT_S):
+                await process.wait()
+        raise control.ToolTimeout(
+            {"error": f"the command was killed after {command.timeout_s}s"}
+        ) from None
+    finally:
+        # Nothing else owns these processes, so none outlives the call that started
+        # it, not even when the job around it is cancelled.
+        kill_group(process)
+    # A non-zero exit is the program's own answer, not a host failure: the call ran,
+    # so it records an effect and the model reads the code.
+    return {"exit_code": code, "stdout": out, "stderr": error, "truncated": out_cut or error_cut}
+
+
+def cli_description(command: HostCommand) -> str:
+    """Tell the model what this provider runs and which arguments it accepts."""
+    patterns = ", ".join(pattern.pattern for pattern in command.allow_args)
+    allowed = (
+        f"Each argument must match one of these patterns in full: {patterns}."
+        if patterns
+        else "This command takes no arguments; pass an empty list."
+    )
+    return (
+        f"Run {shlex.join(command.argv)} on the host and return its output. {allowed} "
+        "No shell runs, so quotes, pipes and wildcards reach the program as text."
+    )
+
+
+def audited_tool(
+    engine: AsyncEngine,
+    job_id: str,
+    spec: ToolSpec,
+    *,
+    description: str,
+    schema: dict[str, Any],
+    execute: control.Executor,
+    validate: control.Validator | None = None,
+    strict: bool = False,
+) -> FunctionTool:
+    """Expose one host-run tool through `control.invoke_tool`, granted and audited."""
+
+    async def on_invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            # Malformed arguments are the model's to fix; they run nothing but are audited.
+            return await control.invoke_tool(
+                engine, job_id, spec, {"raw": raw}, executor=execute, malformed=True
+            )
+        return await control.invoke_tool(
+            engine, job_id, spec, parsed, executor=execute, validate=validate
+        )
+
+    return FunctionTool(
+        name=spec.name,
+        description=description,
+        params_json_schema=schema,
+        on_invoke_tool=on_invoke,
+        strict_json_schema=strict,
+    )
+
+
 def proxy_tool(
     engine: AsyncEngine, job_id: str, spec: ToolSpec, remote: RemoteTool
 ) -> FunctionTool:
@@ -257,25 +412,37 @@ def proxy_tool(
             mode="json", include={"content", "structured_content", "is_error"}, exclude_none=True
         )
 
-    async def on_invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
-        try:
-            parsed = json.loads(raw) if raw.strip() else {}
-        except json.JSONDecodeError:
-            parsed = None
-        if not isinstance(parsed, dict):
-            # Malformed arguments are the model's to fix; they reach no server but are audited.
-            return await control.invoke_tool(
-                engine, job_id, spec, {"raw": raw}, executor=execute, malformed=True
-            )
-        return await control.invoke_tool(engine, job_id, spec, parsed, executor=execute)
-
-    return FunctionTool(
-        name=spec.name,
+    return audited_tool(
+        engine,
+        job_id,
+        spec,
         description=remote.description,
-        params_json_schema=remote.schema,
-        on_invoke_tool=on_invoke,
         # The schema is the server's, so it need not meet the stricter provider rules.
-        strict_json_schema=False,
+        schema=remote.schema,
+        execute=execute,
+    )
+
+
+def host_cli_tool(
+    engine: AsyncEngine, job_id: str, spec: ToolSpec, command: HostCommand
+) -> FunctionTool:
+    """Expose one host CLI through `control.invoke_tool`, with its own allow list."""
+
+    async def execute(arguments: Mapping[str, object]) -> dict[str, object]:
+        return await run_command(command, arguments)
+
+    def validate(arguments: Mapping[str, object]) -> str | None:
+        return denied_argument(command, arguments)
+
+    return audited_tool(
+        engine,
+        job_id,
+        spec,
+        description=cli_description(command),
+        schema=dict(CLI_SCHEMA),
+        execute=execute,
+        validate=validate,
+        strict=True,
     )
 
 
@@ -285,17 +452,20 @@ async def build_tools(
     job_id: str,
     remote: Mapping[str, RemoteTool] | None = None,
 ) -> list[Tool]:
-    """Give the agent the registered built-in tools and MCP proxies, built for this job."""
+    """Give the agent the built-in tools, MCP proxies and host CLIs for this job."""
     connected = remote or {}
     specs = {spec.name: spec for spec in registry.specs if spec.kind == "builtin"}
+    commands = {command.provider: command for command in registry.commands}
     proxies = [spec for spec in registry.specs if spec.name in connected]
-    if not specs and not proxies:
+    runnable = [spec for spec in registry.specs if spec.name in commands]
+    if not specs and not proxies and not runnable:
         return []
     if await control.read_goal(engine, job_id) is None:
         # Nothing the host binds can act for a job with no goal binding.
         return []
-    tools = await event_tools(engine, job_id, specs) if specs else []
-    return tools + [proxy_tool(engine, job_id, spec, connected[spec.name]) for spec in proxies]
+    tools: list[Tool] = await event_tools(engine, job_id, specs) if specs else []
+    tools += [proxy_tool(engine, job_id, spec, connected[spec.name]) for spec in proxies]
+    return tools + [host_cli_tool(engine, job_id, spec, commands[spec.name]) for spec in runnable]
 
 
 async def event_tools(
