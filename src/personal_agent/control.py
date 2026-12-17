@@ -624,9 +624,7 @@ async def invoke_tool(
 ) -> dict[str, object]:
     """Authorize and apply one tool call in the same transaction as its audit record.
 
-    Every call is audited, read-only tools included. The server derives the idempotency
-    key from the goal, revision and tool, so a retry with changed arguments returns the
-    original effect instead of redelivering it. A tool this module cannot run itself,
+    Every call is audited, read-only tools included. A tool this module cannot run itself,
     such as an MCP tool the host proxies, needs an `executor`; without one it is denied.
     A call whose raw arguments did not parse as an object arrives `malformed`, holding
     the raw text, and is recorded as denied without reaching any check or executor.

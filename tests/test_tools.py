@@ -178,6 +178,12 @@ def test_builtin_subset_and_defaults(tmp_path):
             "extra",
             id="unknown-field",
         ),
+        pytest.param(
+            '[[provider]]\nid = "github"\nkind = "mcp_stdio"\ncommand = "gh-mcp"\n'
+            'allow = ["comment"]\n[provider.tools.comment]\nefect = "external"\n',
+            "efect",
+            id="misspelled-override",
+        ),
         pytest.param("[[provider]\n", "invalid TOML", id="broken-toml"),
     ],
 )

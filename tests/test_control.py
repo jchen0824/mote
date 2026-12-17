@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from agents.tool_context import ToolContext
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control
@@ -23,6 +23,7 @@ BRIEF = "Status\nMaterials pending.\nOwner\nNot specified."
 READ_GOAL = BUILTIN_SPECS["read_goal"]
 SAVE_BRIEF = BUILTIN_SPECS["save_brief"]
 NOTIFY = BUILTIN_SPECS["notify"]
+NOTIFY_EVERY_GOAL = replace(NOTIFY, grant="global")
 # A registered tool with no grant and no local implementation.
 SEND_EMAIL = ToolSpec("send_email", "mail", "mcp_stdio", "external", "always", "goal", "arguments")
 # A read-only tool whose config asks for a grant, unlike read_goal.
@@ -289,6 +290,90 @@ def test_a_global_grant_covers_every_goal(database):
                 (second, "save_brief"),
                 (second, "notify"),
             }
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_a_tool_scoped_to_every_goal_ignores_single_goal_grants(database):
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            goal, _ = await setup(engine, notify=True)
+
+            async def runner(job):
+                async def notify():
+                    result = await control.invoke_tool(
+                        engine, job["id"], NOTIFY_EVERY_GOAL, {"text": "Brief ready"}, now=DAY
+                    )
+                    return result["outcome"]
+
+                brief = await control.invoke_tool(
+                    engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, now=DAY
+                )
+                assert brief["outcome"] == "accepted"
+                assert await notify() == "denied_permission"
+                await control.grant(engine, "notify", None)
+                assert await notify() == "accepted"
+                return "done"
+
+            assert await control.grant(engine, "notify", goal)
+            assert await run_once(engine, runner)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+async def wait_until_blocked_on_a_lock(engine, call):
+    for _ in range(250):
+        if call.done():
+            return
+        async with engine.connect() as connection:
+            waiting = await connection.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+        if waiting:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the tool call neither finished nor waited on a lock")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [({"revision": 2}, "denied_stale"), ({"active": False}, "denied_paused")],
+    ids=["newer-revision", "paused"],
+)
+def test_a_tool_call_waits_for_a_concurrent_goal_change(database, change, expected):
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            goal, _ = await setup(engine)
+
+            async def runner(job):
+                async with engine.connect() as holder:
+                    await holder.execute(
+                        select(control.goals).where(control.goals.c.id == goal).with_for_update()
+                    )
+                    call = asyncio.create_task(
+                        control.invoke_tool(engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, now=DAY)
+                    )
+                    await wait_until_blocked_on_a_lock(engine, call)
+                    await holder.execute(
+                        update(control.goals).where(control.goals.c.id == goal).values(**change)
+                    )
+                    await holder.commit()
+                    assert (await call)["outcome"] == expected
+                return "done"
+
+            assert await run_once(engine, runner)
+            assert (await control.inspect_state(engine))["agent_effects"] == []
         finally:
             await engine.dispose()
 
