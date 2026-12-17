@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -203,9 +204,11 @@ def test_permissions_deadlines_quiet_hours_and_pause(database):
                     await action(NOTIFY, "Brief ready", DAY.replace(hour=0)) == "accepted"
                 )  # 08:00
                 assert await action(NOTIFY, "Retry with new wording") == "duplicate"
-                # A granted tool the host cannot run is refused, not silently recorded.
                 await control.grant(engine, "send_email", None)
-                assert await action(SEND_EMAIL) == "denied_unsupported_tool"
+                assert await action(SEND_EMAIL) == "denied_approval_required"
+                # A granted tool the host cannot run is refused, not silently recorded.
+                unguarded = replace(SEND_EMAIL, approval="never")
+                assert await action(unguarded) == "denied_unsupported_tool"
                 await control.pause_goal(engine, goal)
                 assert await action(SAVE_BRIEF) == "denied_paused"
                 return "done"
@@ -224,6 +227,7 @@ def test_permissions_deadlines_quiet_hours_and_pause(database):
             assert read["outcome"] == "denied_permission" and read["result"] is None
             denied = [a for a in state["agent_action_attempts"] if a["tool"] == "send_email"]
             assert sorted(a["outcome"] for a in denied) == [
+                "denied_approval_required",
                 "denied_permission",
                 "denied_unsupported_tool",
             ]

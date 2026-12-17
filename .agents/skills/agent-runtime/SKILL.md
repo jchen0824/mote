@@ -17,8 +17,13 @@ already occur; introduce idempotency at the action boundary before claiming it.
 `tools.py` holds the tool registry: config parsing and policy as data, with no SDK,
 Docker, HUD, runtime, or CLI import. Keep tool construction in `runtime.py`, and keep
 authority on the host. `control.invoke_tool` is the only path from a tool to a local
-effect; it reads the spec's `grant` and `dedupe` and audits every call, reads included.
-A declared effect in config is still a record of policy, not enforcement.
+effect; it reads the spec's `grant`, `approval` and `dedupe` and audits every call,
+reads included. A declared effect is still a record of policy, not enforcement.
+A tool with `approval = "always"`, built-in, MCP proxy or host CLI, gets the SDK's
+`needs_approval`, so the runner returns `Paused` and the worker stores the run state
+and one `agent_approvals` row per call. The executor separately requires an approved
+row matching the job, tool and argument hash, so a resumed or repeated call cannot
+reuse an approval for other arguments.
 Changing a tool's name, description, or schema changes what the model sees, so update
 the golden snapshot in `tests/test_tools.py` deliberately.
 

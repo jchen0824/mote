@@ -13,8 +13,8 @@ workspace and learned memory. See [research direction](docs/research.md).
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
 executor, allow-listed stdio MCP tools and host CLI commands run by that same
-executor, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
-execution, a web UI, remote MCP servers, operator approvals, and multi-user execution are planned. Do not describe this
+executor, operator approval pauses that resume after a worker restart, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
+execution, a web UI, remote MCP servers, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
 
@@ -120,9 +120,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   leaves it unrecorded and a retry repeats it.
 - `tools.py`: the tool registry read from `MOTE_TOOLS`, or the built-in tools when it is
   unset. It parses and validates config only; it cannot import the SDK, Docker, HUD,
-  runtime, or CLI. `control.py` enforces a spec's `grant` and `dedupe`; a declared
-  effect enforces nothing by itself, and `approval = "always"` is refused until
-  operator approvals exist. A `host_cli` provider's `allow_args` are compiled here
+  runtime, or CLI. `control.py` enforces a spec's `grant`, `approval` and `dedupe`; a
+  declared effect still enforces nothing by itself. A `host_cli` provider's `allow_args` are compiled here
   and applied by `denied_argument`, which `invoke_tool` calls as that tool's
   validation: every argument must match a pattern over its whole length, and a
   provider with no pattern takes no argument.
@@ -136,7 +135,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
-  `cli.py` wires the components.
+  Any tool with `approval = "always"`, built-in, MCP or host CLI, pauses the run
+  before the call. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
   sandbox adapter, local HUD bridge, and experiment CLI. The convention check also
   keeps SDK/HUD/runtime imports out of the world, grader, driver, and reference actor.

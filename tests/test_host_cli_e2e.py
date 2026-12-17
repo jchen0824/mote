@@ -78,7 +78,7 @@ def test_a_host_cli_tool_runs_end_to_end_through_the_worker(
         answers["shell"] = await invoke("stamp", {"args": ["$(whoami)"]})
         stamped = answers["first"]["result"]["stdout"].strip()
         await invoke("save_brief", {"text": f"Status\n{stamped}"})
-        return SimpleNamespace(final_output="Stamped and saved the brief.")
+        return SimpleNamespace(final_output="Stamped and saved the brief.", interruptions=[])
 
     monkeypatch.setattr(runtime.Runner, "run", respond)
 

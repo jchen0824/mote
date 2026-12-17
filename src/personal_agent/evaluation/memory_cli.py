@@ -124,6 +124,7 @@ async def execute(args: argparse.Namespace) -> int:
                         replace(settings, data_dir=workspace_for(directory, mode, index)),
                         engine,
                         output_type=MemoryAnswer,
+                        resumable=False,
                     )
                 )
             return reference if mode == "persistent" else ReferenceMemoryActor()

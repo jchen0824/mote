@@ -39,9 +39,9 @@ effect = "external"
 approval = "never"
 dedupe = "arguments"
 
-# Setting approval = "always" on a tool instead is accepted by the config and refused
-# at call time with denied_needs_approval until operator approval exists. The call
-# never leaves the host, so a tool configured that way cannot be used yet.
+# Setting approval = "always" on a tool instead pauses the job before each call. The
+# call reaches the server only after `personal-agent approve` for those exact
+# arguments; `personal-agent deny` records denied_by_operator and nothing leaves.
 
 # A command on the host, for a CLI that needs the network or a credential and so
 # cannot run in the sandbox, whose network is off. The provider id is the tool name,

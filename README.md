@@ -67,8 +67,8 @@ Every proxied call goes through `control.invoke_tool` like a built-in one. It is
 checked against `agent_grants`, deduplicated by the host-derived idempotency key,
 and recorded in `agent_action_attempts` whether it is allowed or denied. Mote does
 not hand the servers to the SDK's own `mcp_servers` path, so no MCP call bypasses
-that gate. A tool whose config sets `approval = "always"` is denied
-`denied_needs_approval` and never reaches the server; operator approval is not built.
+that gate. A tool whose config sets `approval = "always"` pauses the job before each
+call and reaches the server only after the operator approves that call.
 
 `env_from_host` names the host variables one server process receives, on top of a
 minimal inherited environment such as `PATH`. Nothing else of the host environment
@@ -143,6 +143,25 @@ Databases created before grants existed keep `agent_goals.allow_notify`. Run
 baseline revision and upgraded, which turns every `allow_notify` goal into a notify
 grant. Running it again changes nothing.
 
+## Approvals
+
+A tool whose registry entry sets `approval = "always"` pauses the run before each
+call. The job moves to `waiting_approval`, its SDK run state is saved in
+`agent_paused_runs`, and each paused call waits in `agent_approvals` with its tool
+name and arguments. The worker skips the job until every call has a decision.
+
+```sh
+uv run personal-agent approvals
+uv run personal-agent approve APPROVAL_ID
+uv run personal-agent deny APPROVAL_ID
+```
+
+After the last decision the job is queued again, and the next worker resumes the
+saved run, after a worker restart too. An approved call runs; a denied call never
+runs, is recorded as `denied_by_operator`, and the model is told the operator
+refused it. An approval covers one job, tool and set of arguments: the executor
+denies a call with other arguments as `denied_approval_required`.
+
 ## Schema migrations
 
 `personal-agent init` applies the Alembic revisions in
@@ -200,7 +219,8 @@ A TOML tool registry selects which of those tools the agent gets and records eac
 tool's declared effect and approval. It also adds stdio MCP servers and allow-listed
 host commands, both of which the host runs through the same grants, dedupe and audit
 log; HTTP MCP providers validate but do not run yet. Per-tool grants decide which
-registered tools a goal may actually call.
+registered tools a goal may actually call, and a tool that requires approval pauses
+its job until the operator approves or denies the call.
 
 Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
 servers, agent-created follow-ups, a permission UI, and multi-user management remain

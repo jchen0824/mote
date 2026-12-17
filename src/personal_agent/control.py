@@ -7,7 +7,6 @@ credentials or a caller-supplied goal identity. Effects here are local DB record
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
-from hashlib import sha256
 from typing import Literal, NamedTuple
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -26,6 +25,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    exists,
     func,
     insert,
     or_,
@@ -35,7 +35,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .store import jobs
+from .store import approvals, arguments_hash, jobs, paused_runs
 from .tools import ToolSpec
 
 metadata = MetaData()
@@ -260,6 +260,8 @@ async def ingest(engine: AsyncEngine, goal_id: str, event: EventInput) -> dict[s
                     .where(
                         bindings.c.goal_id == goal_id,
                         jobs.c.status == "queued",
+                        # A resumed run keeps its saved state, so it must keep its revision.
+                        ~exists().where(paused_runs.c.job_id == jobs.c.id),
                     )
                     .order_by(jobs.c.due_at)
                     .limit(1)
@@ -359,8 +361,7 @@ def idempotency_key(
     key = f"{goal_id}:{revision}:{spec.name}"
     if spec.dedupe == "revision":
         return key
-    canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"))
-    return f"{key}:{sha256(canonical.encode()).hexdigest()}"
+    return f"{key}:{arguments_hash(arguments)}"
 
 
 class ToolTimeout(Exception):
@@ -472,6 +473,25 @@ async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str) ->
     )
 
 
+async def _approved(
+    connection: AsyncConnection, job_id: str, spec: ToolSpec, arguments: Mapping[str, object]
+) -> bool:
+    if spec.approval == "never":
+        return True
+    return bool(
+        await connection.scalar(
+            select(approvals.c.id)
+            .where(
+                approvals.c.job_id == job_id,
+                approvals.c.tool == spec.name,
+                approvals.c.arguments_hash == arguments_hash(arguments),
+                approvals.c.decision == "approved",
+            )
+            .limit(1)
+        )
+    )
+
+
 async def _external_call(
     executor: Executor, arguments: Mapping[str, object], outcome: str
 ) -> Decision:
@@ -509,6 +529,8 @@ async def _decide(
     if spec.kind == "builtin" and spec.effect == "none":
         if not await _granted(connection, spec, binding["goal_id"]):
             return Decision("denied_permission")
+        if not await _approved(connection, job_id, spec, arguments):
+            return Decision("denied_approval_required")
         # A read reports stale, paused or inactive state instead of being denied it.
         return Decision("read", result=await _goal_state(connection, job_id))
     goal = (
@@ -532,6 +554,8 @@ async def _decide(
         return Decision("denied_stale")
     if not await _granted(connection, spec, goal["id"]):
         return Decision("denied_permission")
+    if not await _approved(connection, job_id, spec, arguments):
+        return Decision("denied_approval_required")
     # A host-run tool brings its own check, such as a CLI's argument allow list. It
     # runs here, before deduplication and before anything reaches the executor.
     # The built-in checks are keyed by name, so they apply to the built-in tools alone.
@@ -544,9 +568,6 @@ async def _decide(
         if executor is None:
             # Only the local built-ins run without one; the registry records the rest.
             return Decision("denied_unsupported_tool")
-        if spec.approval != "never":
-            # MOT-18 adds the operator approval step here. Until then nothing leaves the host.
-            return Decision("denied_needs_approval")
         if spec.effect == "none":
             # An external read is audited but records no effect, so a later job reads again.
             return await _external_call(executor, arguments, "read")
@@ -639,9 +660,76 @@ async def invoke_tool(
         return reply
 
 
+async def list_approvals(engine: AsyncEngine) -> list[dict[str, object]]:
+    async with engine.connect() as connection:
+        rows = await connection.execute(
+            select(
+                approvals.c.id,
+                approvals.c.job_id,
+                approvals.c.tool,
+                approvals.c.arguments,
+                approvals.c.created_at,
+            )
+            .where(approvals.c.decision == "pending")
+            .order_by(approvals.c.created_at, approvals.c.job_id, approvals.c.call_id)
+        )
+        return [dict(row) for row in rows.mappings()]
+
+
+async def decide_approval(
+    engine: AsyncEngine, approval_id: str, approve: bool
+) -> dict[str, object]:
+    async with engine.begin() as connection:
+        job_id = await connection.scalar(
+            select(approvals.c.job_id).where(approvals.c.id == approval_id)
+        )
+        if job_id is None:
+            raise ValueError(f"Unknown approval {approval_id}")
+        status = await connection.scalar(
+            select(jobs.c.status).where(jobs.c.id == job_id).with_for_update()
+        )
+        request = (
+            (await connection.execute(select(approvals).where(approvals.c.id == approval_id)))
+            .mappings()
+            .one()
+        )
+        if request["decision"] != "pending" or status != "waiting_approval":
+            raise ValueError(f"Approval {approval_id} is not waiting for a decision")
+        decision = "approved" if approve else "denied"
+        await connection.execute(
+            update(approvals)
+            .where(approvals.c.id == approval_id)
+            .values(decision=decision, decided_at=func.now())
+        )
+        if not approve:
+            await connection.execute(
+                insert(attempts).values(
+                    id=str(uuid4()),
+                    job_id=job_id,
+                    tool=request["tool"],
+                    arguments=request["arguments"],
+                    outcome="denied_by_operator",
+                )
+            )
+        pending = await connection.scalar(
+            select(approvals.c.id)
+            .where(approvals.c.job_id == job_id, approvals.c.decision == "pending")
+            .limit(1)
+        )
+        if pending is None:
+            await connection.execute(
+                update(jobs).where(jobs.c.id == job_id).values(status="queued", due_at=func.now())
+            )
+        return {
+            "approval_id": approval_id,
+            "decision": decision,
+            "job_status": "waiting_approval" if pending else "queued",
+        }
+
+
 async def inspect_state(engine: AsyncEngine) -> dict[str, list[dict[str, object]]]:
     async with engine.connect() as connection:
         return {
             table.name: [dict(row) for row in (await connection.execute(select(table))).mappings()]
-            for table in (goals, grants, events, bindings, effects, attempts)
+            for table in (goals, grants, events, bindings, effects, attempts, approvals)
         }

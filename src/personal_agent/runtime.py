@@ -5,12 +5,13 @@ import shlex
 import signal
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from agents import FunctionTool, Runner, Tool, function_tool
+from agents import FunctionTool, Runner, RunState, Tool, function_tool
 from agents.extensions.memory import SQLAlchemySession
+from agents.items import ToolApprovalItem
 from agents.run import RunConfig
 from agents.sandbox import (
     LocalSnapshotSpec,
@@ -33,7 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
-from .models import Job
+from .models import Job, Paused, PendingCall
+from .store import paused_run
 from .tools import (
     NO_TOOLS,
     HostCommand,
@@ -182,6 +184,7 @@ class SandboxRunner:
         engine: AsyncEngine,
         output_type: type[BaseModel] | None = None,
         tools: ToolRegistry = NO_TOOLS,
+        resumable: bool = True,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -196,8 +199,11 @@ class SandboxRunner:
         self.engine = engine
         self.output_type = output_type
         self.tools = tools
+        # A worker's jobs live in the queue and can resume a paused run. A standalone
+        # evaluation run has no queue tables and no approvals, so it never looks.
+        self.resumable = resumable
 
-    async def __call__(self, job: Job) -> str:
+    async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
             raise ValueError("Set OPENAI_API_KEY and OPENAI_MODEL before running agent jobs")
         # The host owns every MCP connection for the length of one job: it starts the
@@ -207,7 +213,7 @@ class SandboxRunner:
             result = await self._run(job, remote)
         return result
 
-    async def _run(self, job: Job, remote: Mapping[str, RemoteTool]) -> str:
+    async def _run(self, job: Job, remote: Mapping[str, RemoteTool]) -> str | Paused:
         directory = self.settings.data_dir
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         state_path = directory / "sandbox.json"
@@ -259,11 +265,23 @@ class SandboxRunner:
                 engine=self.engine,
                 create_tables=True,
             )
+            paused = await paused_run(self.engine, job["id"]) if self.resumable else None
+            start: str | RunState[None] = job["prompt"]
+            if paused is not None:
+                start = await RunState.from_string(agent, paused.state)
+                for call in start.get_interruptions():
+                    approved = paused.approved_by_call_id.get(call.call_id or "")
+                    if approved is None:
+                        raise ValueError(f"No operator decision for call {call.call_id}")
+                    if approved:
+                        start.approve(call)
+                    else:
+                        start.reject(call, rejection_message="The operator denied this call.")
             try:
                 async with sandbox:
                     result = await Runner.run(
                         agent,
-                        job["prompt"],
+                        start,
                         session=conversation,
                         run_config=RunConfig(
                             sandbox=SandboxRunConfig(session=sandbox),
@@ -272,6 +290,11 @@ class SandboxRunner:
                         max_turns=20,
                     )
                 # Session close performs memory consolidation and snapshot persistence.
+                if result.interruptions:
+                    return Paused(
+                        state=result.to_state().to_string(),
+                        calls=tuple(pending_call(call) for call in result.interruptions),
+                    )
                 if isinstance(result.final_output, BaseModel):
                     return result.final_output.model_dump_json()
                 return str(result.final_output)
@@ -279,6 +302,15 @@ class SandboxRunner:
                 save_state(state_path, sandbox.state)
         finally:
             docker.close()
+
+
+def pending_call(call: ToolApprovalItem) -> PendingCall:
+    if call.call_id is None or call.tool_name is None:
+        raise ValueError("A paused tool call has no call ID or tool name")
+    arguments = json.loads(call.arguments or "{}")
+    if not isinstance(arguments, dict):
+        raise ValueError(f"Tool call {call.call_id} has arguments that are not an object")
+    return PendingCall(call_id=call.call_id, tool=call.tool_name, arguments=arguments)
 
 
 async def read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[str, bool]:
@@ -465,7 +497,16 @@ async def build_tools(
         return []
     tools: list[Tool] = await event_tools(engine, job_id, specs) if specs else []
     tools += [proxy_tool(engine, job_id, spec, connected[spec.name]) for spec in proxies]
-    return tools + [host_cli_tool(engine, job_id, spec, commands[spec.name]) for spec in runnable]
+    tools += [host_cli_tool(engine, job_id, spec, commands[spec.name]) for spec in runnable]
+    # A tool that needs the operator pauses the run before the call, whatever its kind,
+    # so the SDK never invokes it until an approval is recorded for these arguments.
+    approval = {spec.name: spec.approval for spec in registry.specs}
+    return [
+        replace(tool, needs_approval=True)
+        if isinstance(tool, FunctionTool) and approval.get(tool.name) == "always"
+        else tool
+        for tool in tools
+    ]
 
 
 async def event_tools(

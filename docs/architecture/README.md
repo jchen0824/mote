@@ -26,18 +26,27 @@ flowchart LR
     cli --> control
     cli --> store
     cli --> tools
+    worker --> store
+    worker --> agent_approvals[("agent_approvals")]
     worker --> agent_jobs[("agent_jobs")]
+    worker --> agent_paused_runs[("agent_paused_runs")]
     runtime --> control
+    runtime --> store
     runtime --> tools
+    control --> store
     control --> tools
     control --> agent_action_attempts[("agent_action_attempts")]
+    control --> agent_approvals[("agent_approvals")]
     control --> agent_effects[("agent_effects")]
     control --> agent_event_jobs[("agent_event_jobs")]
     control --> agent_events[("agent_events")]
     control --> agent_goals[("agent_goals")]
     control --> agent_grants[("agent_grants")]
     control --> agent_jobs[("agent_jobs")]
+    control --> agent_paused_runs[("agent_paused_runs")]
+    store --> agent_approvals[("agent_approvals")]
     store --> agent_jobs[("agent_jobs")]
+    store --> agent_paused_runs[("agent_paused_runs")]
     runtime --> RegisteredTools["Default tools<br/>notify<br/>read_goal<br/>save_brief"]
     runtime --> SandboxAgent
     runtime --> DockerSandboxClient

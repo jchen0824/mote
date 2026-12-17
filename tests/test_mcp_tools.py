@@ -179,9 +179,12 @@ def test_mcp_proxy_tools_are_granted_audited_and_deduplicated(
                     text = accepted["result"]["content"][0]["text"]
                     assert text == f"sent to ops: {sent['text']}"
 
-                    # A tool whose config asks for approval waits for MOT-18 instead.
+                    # A tool whose config asks for approval pauses the run in the SDK, and
+                    # a call that reaches the host without an approval never reaches the server.
+                    assert tools["notes__archive_note"].needs_approval is True
+                    assert tools["notes__send_note"].needs_approval is False
                     approval = await call(tools, "notes__archive_note", {"note_id": "17"})
-                    assert approval["outcome"] == "denied_needs_approval"
+                    assert approval["outcome"] == "denied_approval_required"
                     assert "result" not in approval
 
                     # Different arguments are a different call under dedupe = "arguments".
@@ -220,7 +223,7 @@ def test_mcp_proxy_tools_are_granted_audited_and_deduplicated(
                 if attempt["tool"].startswith("notes__")
             )
             assert audited == [
-                ("notes__archive_note", "denied_needs_approval"),
+                ("notes__archive_note", "denied_approval_required"),
                 ("notes__read_note", "read"),
                 ("notes__read_note", "read"),
                 ("notes__send_note", "accepted"),
@@ -270,7 +273,7 @@ def test_the_runner_connects_the_servers_for_one_job_and_closes_them(
 
     async def run(agent, prompt, *, session, run_config, max_turns):
         offered.extend(tool.name for tool in agent.tools)
-        return SimpleNamespace(final_output="Done")
+        return SimpleNamespace(final_output="Done", interruptions=[])
 
     monkeypatch.setattr(runtime.Runner, "run", run)
 

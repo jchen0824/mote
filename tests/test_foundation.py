@@ -34,7 +34,7 @@ def test_deduplication_and_future_schedule(database):
             async def unexpected(job):
                 pytest.fail("A future task must not execute")
 
-            assert await run_once(engine, unexpected) is False
+            assert await run_once(engine, unexpected) is None
             assert len(await list_jobs(engine)) == 1
         finally:
             await engine.dispose()
@@ -60,10 +60,10 @@ def test_concurrent_workers_and_completed_job(database):
             await enqueue(engine, "Prepare brief", datetime.now(UTC), "brief")
             first = asyncio.create_task(run_once(engine, runner))
             await asyncio.wait_for(entered.wait(), timeout=5)
-            assert await run_once(engine, runner) is False
+            assert await run_once(engine, runner) is None
             release.set()
-            assert await first is True
-            assert await run_once(engine, runner) is False
+            assert await first == "completed"
+            assert await run_once(engine, runner) is None
             assert len(calls) == 1
             row = (await list_jobs(engine))[0]
             assert row["result"] == "Verified draft"
@@ -92,9 +92,9 @@ def test_failed_job_requires_retry(database):
                 await run_once(engine, fail)
             row = (await list_jobs(engine))[0]
             assert row["error"] == "RuntimeError"
-            assert await run_once(engine, succeed) is False
+            assert await run_once(engine, succeed) is None
             await retry(engine, job_id)
-            assert await run_once(engine, succeed) is True
+            assert await run_once(engine, succeed) == "completed"
             assert (await list_jobs(engine))[0]["attempts"] == 2
             with pytest.raises(ValueError):
                 await retry(engine, job_id)
@@ -203,7 +203,7 @@ asyncio.run(run_once(create_async_engine(os.environ['TEST_DATABASE_URL']), crash
 
         try:
             assert (await list_jobs(engine))[0]["status"] == "running"
-            assert await run_once(engine, runner) is True
+            assert await run_once(engine, runner) == "completed"
             row = (await list_jobs(engine))[0]
             assert row["status"] == "completed"
             assert row["attempts"] == 2

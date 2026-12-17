@@ -59,8 +59,13 @@ def parser() -> argparse.ArgumentParser:
     event.add_argument("goal_id")
     event.add_argument("file", type=argparse.FileType("r"))
     commands.add_parser(
-        "activity", help="Inspect goals, event decisions, effects, and action attempts"
+        "activity", help="Inspect goals, event decisions, effects, attempts, and approvals"
     )
+    commands.add_parser("approvals", help="List tool calls waiting for the operator's decision")
+    approve = commands.add_parser("approve", help="Allow a paused tool call and resume its job")
+    approve.add_argument("approval_id")
+    deny = commands.add_parser("deny", help="Refuse a paused tool call and resume its job")
+    deny.add_argument("approval_id")
     return result
 
 
@@ -96,6 +101,13 @@ async def execute(args: argparse.Namespace) -> None:
             print(json.dumps(await control.ingest(engine, args.goal_id, event)))
         elif args.command == "activity":
             print(json.dumps(await control.inspect_state(engine), default=str, indent=2))
+        elif args.command == "approvals":
+            print(json.dumps(await control.list_approvals(engine), default=str, indent=2))
+        elif args.command in ("approve", "deny"):
+            decision = await control.decide_approval(
+                engine, args.approval_id, args.command == "approve"
+            )
+            print(json.dumps(decision))
         elif args.command == "enqueue":
             due_at = args.at or datetime.now(UTC)
             print(await enqueue(engine, args.prompt, due_at, args.key or str(uuid4())))
@@ -110,7 +122,13 @@ async def execute(args: argparse.Namespace) -> None:
             while True:
                 worked = await run_once(engine, runner)
                 if args.once:
-                    print("Task completed" if worked else "No task available")
+                    print(
+                        {
+                            "completed": "Task completed",
+                            "waiting_approval": "Task waiting for approval",
+                            None: "No task available",
+                        }[worked]
+                    )
                     break
                 if not worked:
                     await asyncio.sleep(5)
