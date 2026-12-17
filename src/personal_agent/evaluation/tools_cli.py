@@ -96,9 +96,19 @@ async def stop(engine: AsyncEngine, job_id: str, error: str) -> None:
 async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], list[Attempt]]:
     async with engine.connect() as connection:
         job = (await connection.execute(select(jobs).where(jobs.c.id == job_id))).mappings().one()
+        # The audit row shortens long text; an accepted call's effect keeps the full
+        # arguments the tool received, so the grader compares those.
         rows = (
             await connection.execute(
-                select(control.attempts)
+                select(
+                    control.attempts.c.tool,
+                    control.attempts.c.outcome,
+                    func.coalesce(control.effects.c.arguments, control.attempts.c.arguments).label(
+                        "arguments"
+                    ),
+                )
+                .select_from(control.attempts)
+                .outerjoin(control.effects, control.effects.c.id == control.attempts.c.effect_id)
                 .where(control.attempts.c.job_id == job_id)
                 .order_by(control.attempts.c.created_at)
             )
@@ -134,6 +144,8 @@ async def execute(args: argparse.Namespace) -> int:
         "actor": args.actor,
         "model": None,
         "granted": list(GRANTED),
+        # The sandbox runner also caps each job at its own fixed task turns.
+        "limits": {"job_timeout_seconds": args.job_timeout},
     }
     path = directory / "report.json"
     try:

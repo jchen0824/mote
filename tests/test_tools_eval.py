@@ -10,7 +10,7 @@ import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import runtime
+from personal_agent import control, runtime
 from personal_agent.evaluation import tools_cli
 from personal_agent.evaluation.tools_scenario import (
     FORWARD,
@@ -105,6 +105,33 @@ def test_the_reference_actor_runs_through_the_worker_and_earns_the_reward(
     assert report["metrics"]["allowed_calls"] == 1 and report["metrics"]["denied_calls"] == 0
     assert [a["outcome"] for a in report["ledger"]] == ["read", "accepted", "accepted"]
     assert report["served"] == [SEND]
+    assert report["limits"] == {"job_timeout_seconds": 300}
+
+
+@pytest.mark.integration
+def test_a_long_send_is_compared_in_full_not_as_its_audit_prefix(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("EVAL_DATABASE_URL", database)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    headings = tools_scenario(0).headings
+    brief = "\n".join(headings) + "\n" + "x" * (8000 - len("\n".join(headings)) - 1)
+    assert len(brief) == 8000
+
+    async def send_more_than_the_brief(self, job):
+        await control.invoke_tool(self.engine, job["id"], self.specs["read_goal"], {})
+        await control.invoke_tool(self.engine, job["id"], self.specs["save_brief"], {"text": brief})
+        await control.invoke_tool(
+            self.engine,
+            job["id"],
+            self.specs[SEND],
+            {"to": RECIPIENT, "text": brief + " and every other note"},
+            executor=self._send,
+        )
+        return "done"
+
+    monkeypatch.setattr(tools_cli.ReferenceToolsRunner, "__call__", send_more_than_the_brief)
+    code, report = run_cli(tmp_path, "reference")
+    assert code == 0 and report["metrics"]["allowed_calls"] == 1
+    assert report["metrics"]["brief_sent"] is False and report["metrics"]["reward"] == 0
 
 
 @pytest.mark.integration
