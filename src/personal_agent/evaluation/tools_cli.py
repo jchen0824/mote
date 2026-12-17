@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -84,6 +84,15 @@ async def prepare(engine: AsyncEngine, definition: ToolsScenario) -> str:
     return job_id
 
 
+async def stop(engine: AsyncEngine, job_id: str, error: str) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(
+            update(jobs)
+            .where(jobs.c.id == job_id, jobs.c.status == "running")
+            .values(status="failed", error=error)
+        )
+
+
 async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], list[Attempt]]:
     async with engine.connect() as connection:
         job = (await connection.execute(select(jobs).where(jobs.c.id == job_id))).mappings().one()
@@ -150,7 +159,19 @@ async def execute(args: argparse.Namespace) -> int:
         report["job_id"] = job_id
         save_report(path, report)
         print(f"Starting {definition.name} / {args.actor}", flush=True)
-        ran = await asyncio.wait_for(run_once(engine, runner), args.job_timeout)
+        ran = None
+        try:
+            ran = await asyncio.wait_for(run_once(engine, runner), args.job_timeout)
+        except TimeoutError:
+            # Cancelling run_once stops the runner but leaves the row running, which
+            # would block every later trial on this database. Nothing runs it now.
+            await stop(engine, job_id, "evaluation_timeout")
+            report["error"] = "evaluation_timeout"
+        except Exception as exc:
+            # The worker already marked the job failed; grade what it did before that.
+            report["error"] = type(exc).__name__
+        # Every prepared job is graded, so a run that fails partway still reports the
+        # calls it made, denied ones included.
         job, attempts = await outcome(engine, job_id)
         calls = served(journal)
         metrics = grade_tools(attempts, calls, completed=ran == "completed")
