@@ -12,8 +12,9 @@ workspace and learned memory. See [research direction](docs/research.md).
 
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
+executor, allow-listed stdio MCP tools and host CLI commands run by that same
 executor, operator approval pauses that resume after a worker restart, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
-execution, a web UI, connectors, and multi-user execution are planned. Do not describe this
+execution, a web UI, remote MCP servers, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
 
@@ -111,12 +112,31 @@ from Cursor's public `cursor/plugins` marketplace) through
   goes through `invoke_tool`, which authorizes it against `agent_grants`, derives the
   idempotency key, and writes the attempt row in the effect's transaction. Tool
   identities, keys and clocks are host-bound; event text and memory cannot grant
-  permissions. Local notification records are not external delivery.
+  permissions. Local notification records are not external delivery. A tool this
+  module cannot run itself takes an `executor` from the host, called only after the
+  grant, validation, dedupe and policy checks pass; its result is stored on the effect
+  row, so a rerun of the same job returns it without calling again. A call that leaves
+  the host is still at least once: a worker that dies between the call and the commit
+  leaves it unrecorded and a retry repeats it.
 - `tools.py`: the tool registry read from `MOTE_TOOLS`, or the built-in tools when it is
   unset. It parses and validates config only; it cannot import the SDK, Docker, HUD,
   runtime, or CLI. `control.py` enforces a spec's `grant`, `approval` and `dedupe`; a
-  declared effect still enforces nothing by itself.
-- `runtime.py`: Agents SDK, typed event tools, and Docker integration. `cli.py` wires the components.
+  declared effect still enforces nothing by itself. A `host_cli` provider's `allow_args` are compiled here
+  and applied by `denied_argument`, which `invoke_tool` calls as that tool's
+  validation: every argument must match a pattern over its whole length, and a
+  provider with no pattern takes no argument.
+- `runtime.py`: Agents SDK, typed event tools, MCP connections, host commands, and
+  Docker integration.
+  The host connects each `mcp_stdio` server for the length of one job and exposes one
+  proxy tool per allow-listed MCP tool, so every MCP call goes through `invoke_tool`
+  instead of the SDK's direct `mcp_servers` path. A `host_cli` provider becomes one
+  tool that takes a list of arguments and goes through `invoke_tool` the same way;
+  the host runs its fixed `argv` with no shell, stdin closed, each output stream
+  capped, and a process that outruns its timeout killed and recorded as `timeout`
+  with no effect. A server or command process receives only `PATH` and the
+  host variables named in `env_from_host`; the sandbox receives none of them.
+  Any tool with `approval = "always"`, built-in, MCP or host CLI, pauses the run
+  before the call. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
   sandbox adapter, local HUD bridge, and experiment CLI. The convention check also
   keeps SDK/HUD/runtime imports out of the world, grader, driver, and reference actor.
@@ -132,8 +152,14 @@ from Cursor's public `cursor/plugins` marketplace) through
 ## Evidence and known limitations
 
 The worker uses a global advisory lock and requires one deployed worker. Execution
-is at least once; retries can repeat model work. Never claim exactly-once external
-side effects. A database disconnect can release ownership before execution stops.
+is at least once; retries can repeat model work, and an MCP call or host command that
+ran before the worker died is repeated when the job runs again. The stored effect
+result only suppresses a repeat once the call committed, and a command the host
+killed at its timeout stores none, so a retry runs it again whatever it had already
+done. Never claim exactly-once external side effects, and never claim an MCP
+server's or a command's own idempotency. `allow_args` and the CLI's environment are
+narrowing, not a sandbox: a host command runs with the worker's own privileges.
+A database disconnect can release ownership before execution stops.
 Sandbox identity and snapshots must move together when recovering a workspace.
 
 Conversation IDs must be safe memory filenames (`task-UUID`, not `task:UUID`).

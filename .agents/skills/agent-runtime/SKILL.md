@@ -19,12 +19,34 @@ Docker, HUD, runtime, or CLI import. Keep tool construction in `runtime.py`, and
 authority on the host. `control.invoke_tool` is the only path from a tool to a local
 effect; it reads the spec's `grant`, `approval` and `dedupe` and audits every call,
 reads included. A declared effect is still a record of policy, not enforcement.
-A tool with `approval = "always"` gets the SDK's `needs_approval`, so the runner returns
-`Paused` and the worker stores the run state and one `agent_approvals` row per call.
-The executor separately requires an approved row matching the job, tool and argument
-hash, so a resumed or repeated call cannot reuse an approval for other arguments.
+A tool with `approval = "always"`, built-in, MCP proxy or host CLI, gets the SDK's
+`needs_approval`, so the runner returns `Paused` and the worker stores the run state
+and one `agent_approvals` row per call. The executor separately requires an approved
+row matching the job, tool and argument hash, so a resumed or repeated call cannot
+reuse an approval for other arguments.
 Changing a tool's name, description, or schema changes what the model sees, so update
 the golden snapshot in `tests/test_tools.py` deliberately.
+
+An MCP tool is not an exception to that path. `runtime.mcp_tools` connects each
+configured stdio server for one job and builds one proxy tool per allow-listed name;
+the proxy calls `control.invoke_tool` with an executor, so the grant, dedupe and audit
+rules are unchanged, and the SDK's own `mcp_servers` path stays unused. A server's
+tool descriptions and schemas are data from the server, and anything raised while a
+server is connected arrives wrapped in an exception group. Keep host variables named
+in `env_from_host` inside the server process: never in the sandbox, the registry, a
+tool schema, an effect row or a log line. An external call that committed is
+suppressed on a rerun by the stored effect result; one that did not is repeated.
+
+A `host_cli` provider is the same path for a command the sandbox cannot run, because
+its network is off. The host runs the provider's fixed `argv` with
+`create_subprocess_exec`, so no shell sees an argument, with stdin closed and with
+only `PATH` and the named host variables in its environment. The model may only
+append arguments, and `tools.denied_argument` checks each against the compiled
+`allow_args` as that tool's validation inside `invoke_tool`, so a refused argument
+is audited and starts no process. Keep that check in the audited path, not in the
+executor. A command killed at `timeout_s` is reaped and recorded as `timeout` with
+no effect row; a non-zero exit is the program's own answer and records its effect.
+Cap each output stream at `max_output_bytes`, drain the rest, and set `truncated`.
 
 Permission lives in `agent_grants`, keyed by tool and by goal or by every goal. Adding
 a tool means adding its spec, its grant, and whatever per-tool validation and policy

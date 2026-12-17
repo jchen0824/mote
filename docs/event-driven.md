@@ -3,7 +3,8 @@
 This milestone connects standing goals and calendar events to the real PostgreSQL
 queue, worker, and SandboxAgent. The CLI is a trusted local operator interface;
 it is not an authenticated webhook. The model calls typed Python tools executed
-by the host SDK. MCP is not needed for this path.
+by the host SDK. This path needs no MCP server; a configured one is proxied
+through the same executor, as the [README](../README.md#mcp-servers) describes.
 
 ## Try it
 
@@ -87,6 +88,30 @@ cannot run is denied `denied_unsupported_tool`; a call that requires approval an
 has no approved request for the same job, tool and arguments is denied
 `denied_approval_required`. Learned memory and event text cannot
 change these grants.
+
+A tool the executor cannot run itself, such as an MCP tool or a host command, is
+called through a host executor the runtime supplies, after those checks and never
+before. A tool whose registry entry sets `approval = "always"` pauses the run first,
+and the call leaves the host only after the operator approves it. A call that raises is
+recorded as `failed_tool_error`
+with no effect row, so a failure stays visible in the audit log. So is an MCP answer
+that sets `is_error`, which leaves a later retry free to call the server again. Arguments that do not parse
+as a JSON object are recorded as `denied_invalid_arguments` and never reach the server. The host holds the
+goal row for the length of the call, which keeps one worker's calls ordered. An MCP
+call that gets no reply within 60 seconds fails as `failed_tool_error`, so a hung
+server cannot hold that row for ever.
+
+Per-tool validation is where a `host_cli` provider checks the arguments the model
+asked for against its `allow_args` patterns. An argument that matches none is denied
+`denied_argument_not_allowed` and no process starts. An accepted call runs the
+provider's fixed `argv` with those arguments appended, with no shell, with stdin
+closed, and with only `PATH` and the variables named in `env_from_host` in its
+environment. A command that outruns `timeout_s` is killed, reaped, and recorded as
+`timeout` with no effect row, so the row is released and a retry may run it again.
+A non-zero exit is not a host failure: the command ran, so its `exit_code`, `stdout`
+and `stderr` are the result and it records its effect. Output beyond
+`max_output_bytes` per stream is dropped and the result sets `truncated`.
+
 Quiet hours are currently fixed at 18:00–08:00 Asia/Singapore. Notifications during
 that interval are suppressed and logged, not rescheduled. Timing uses PostgreSQL's
 clock in normal operation; the executor accepts a trusted test-clock override that
@@ -98,9 +123,9 @@ is never exposed in the tool schema.
 scoped to a goal or to every goal; `agent_events` records delivery and wake decisions;
 `agent_event_jobs` binds queued work to a goal revision. `agent_effects` holds briefs
 and the local notification outbox; `agent_action_attempts` records accepted, denied,
-suppressed, duplicate, and read requests, each with the tool name and its arguments,
-and calls the operator denied as `denied_by_operator`. `agent_paused_runs` and
-`agent_approvals` hold a paused run's SDK state and the decision on each paused call.
+suppressed, duplicate, timed-out, and read requests, each with the tool name and its
+arguments, and calls the operator denied as `denied_by_operator`. `agent_paused_runs`
+and `agent_approvals` hold a paused run's SDK state and the decision on each paused call.
 
 The server derives effect identity from `(goal_id, revision, tool)`, and appends a
 hash of the arguments for a tool whose registry entry sets `dedupe = "arguments"`.
@@ -110,8 +135,12 @@ calendar revision for a new update. Effects and their audit record commit togeth
 Ingestion likewise commits the event, state change, and task together.
 
 This provides duplicate suppression for local PostgreSQL effects, including a crash
-after an effect commits and before the job completes. External delivery is not
-implemented and would need provider idempotency/reconciliation. Single-worker and
+after an effect commits and before the job completes. A proxied MCP call or a host
+command stores its result on the same effect row, so a rerun of the job returns that
+result instead of calling the server or running the command again. That suppression starts only once the call
+commits: a worker that dies between the call and the commit leaves it unrecorded, and
+the rerun calls the server a second time. External delivery is therefore at least
+once, and exactly-once delivery would still need provider idempotency/reconciliation. Single-worker and
 shared-workspace restrictions still apply. Row locks prevent the event ingester
 from changing a task while the worker claims it; they do not solve ownership loss
 on database disconnect.
@@ -126,8 +155,12 @@ The integration gate covers event deduplication/coalescing, concurrent delivery,
 actual SDK tool invocation, missing and global grants, read auditing, quiet hours,
 stale execution, notification ordering, concurrent duplicate actions, pausing,
 process-crash recovery after a committed notification, and the migration of a database
-that still carried `allow_notify`. They also check that the migrated schema leaves
-Alembic autogenerate nothing to propose. These tests use PostgreSQL and an injected
+that still carried `allow_notify`. A fake stdio MCP server in `tests/` covers the
+proxy path: an allow-listed read, a tool the config omits never reaching the model,
+an ungranted external call the server never sees, a rerun answered from the stored
+result, an approval-gated tool refused before the call, and the host variables the
+server process does and does not receive. They also check that the migrated schema
+leaves Alembic autogenerate nothing to propose. These tests use PostgreSQL and an injected
 runner without paid model calls.
 
 The CLI integration journey creates a goal, submits a calendar event and its

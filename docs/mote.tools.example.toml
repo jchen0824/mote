@@ -1,6 +1,6 @@
 # Example tool registry. Point MOTE_TOOLS at a copy of this file to use it.
-# Phase 1 loads and validates every provider below, but only builtin providers run.
-# A worker configured with any other kind fails at startup.
+# builtin, mcp_stdio and host_cli providers run. mcp_http validates here, so its
+# policy can be reviewed, but a worker configured with one fails at startup.
 
 # The three host-built tools. This provider alone matches the default with no config.
 [[provider]]
@@ -8,22 +8,73 @@ id = "core"
 kind = "builtin"
 tools = ["read_goal", "save_brief", "notify"]
 
-# An MCP server over stdio. allow is required: the server cannot widen its own reach.
-# Tool names are prefixed with the provider id, so this exposes github__list_issues.
+# An MCP server over stdio. The host starts this command for the length of a job,
+# lists its tools, and exposes one proxy tool per name in allow, so the server cannot
+# widen its own reach. Tool names are prefixed with the provider id, so this exposes
+# github__list_issues. A name in allow that the server does not offer is an error.
+# Every proxied call goes through the same grants, dedupe and audit log as a built-in
+# tool; Mote never hands the server to the SDK's own mcp_servers path.
 [[provider]]
 id = "github"
 kind = "mcp_stdio"
 command = "gh-mcp"
 args = ["--stdio"]
+# The only host variables this server process receives, on top of a minimal
+# inherited environment such as PATH. The values never reach the sandbox or the
+# audit log. A variable missing from the host fails the worker at startup.
 env_from_host = ["GITHUB_TOKEN"]
 allow = ["list_issues", "comment"]
+# effect = "none" records no effect row, so a rerun of the same job reads again.
 default_effect = "none"
 
 # A tool that leaves the host needs an explicit approval; there is no implicit default.
 # grant defaults to "goal" for a tool with an effect, so `personal-agent grant
 # github__comment --goal GOAL_ID` must run before the agent may call it. dedupe
-# "arguments" gives each distinct call its own idempotency key.
+# "arguments" gives each distinct call its own idempotency key, and the server's
+# result is stored with the effect, so a rerun of the job answers from that record
+# instead of calling again. Delivery is still at least once: a worker that dies
+# between the call and its commit leaves the call unrecorded, and the retry repeats it.
 [provider.tools.comment]
 effect = "external"
-approval = "always"
+approval = "never"
+dedupe = "arguments"
+
+# Setting approval = "always" on a tool instead pauses the job before each call. The
+# call reaches the server only after `personal-agent approve` for those exact
+# arguments; `personal-agent deny` records denied_by_operator and nothing leaves.
+
+# A command on the host, for a CLI that needs the network or a credential and so
+# cannot run in the sandbox, whose network is off. The provider id is the tool name,
+# so this exposes one tool called issues. The model supplies a list of arguments and
+# nothing else: the host owns the program, its working directory and its environment.
+[[provider]]
+id = "issues"
+kind = "host_cli"
+# The fixed prefix of the command line. No shell runs, so the program receives every
+# argument literally: a quote, a pipe or $(...) in an argument is just text to it.
+argv = ["gh", "issue", "list"]
+# Each argument the model adds must match one of these patterns over its whole
+# length (re.fullmatch), so a prefix match is not enough and "." does not match a
+# newline. With no pattern listed the tool accepts no arguments at all. An argument
+# that matches nothing is denied as denied_argument_not_allowed and recorded in
+# agent_action_attempts before any process starts.
+allow_args = ["--label=[a-z-]+", "--limit=[0-9]{1,3}"]
+# The command is killed when it runs longer than this, and the attempt is recorded
+# as timeout with no effect row, so a retry of the job may run it again.
+timeout_s = 30
+# Each of stdout and stderr is kept up to this many bytes; the rest is read and
+# dropped, and the result sets truncated = true.
+max_output_bytes = 65536
+# The only host variables this process receives, on top of PATH. Nothing else of the
+# host environment reaches it, not HOME and not a variable another provider names.
+# A program that needs more gets it by being named here. The values never reach the
+# sandbox or the audit log, and a missing variable fails the worker at startup.
+env_from_host = ["GH_TOKEN"]
+# A command that leaves the host needs an explicit approval, like any external tool.
+# The process ran whatever it answers, so a non-zero exit is a normal result carrying
+# exit_code, stdout and stderr, and it records its effect. Only the host's own
+# timeout records none. Delivery is at least once for the same reason as MCP: a
+# worker that dies between the call and its commit leaves the call unrecorded.
+effect = "external"
+approval = "never"
 dedupe = "arguments"

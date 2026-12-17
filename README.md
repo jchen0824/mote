@@ -52,9 +52,76 @@ is the behavior before the registry existed. Set `MOTE_TOOLS` to a TOML file to 
 a subset, and to declare the effect, approval, grant and dedupe policy of each tool.
 See [the example config](docs/mote.tools.example.toml).
 
-Only `builtin` providers run today. The file format already covers MCP and host CLI
-providers so their policy can be reviewed, but a worker configured with one of those
-exits at startup. A bad config fails the same way, before any job runs.
+`builtin`, `mcp_stdio` and `host_cli` providers run today. A worker configured with
+`mcp_http` exits at startup, and so does a bad config, before any job runs.
+
+## MCP servers
+
+An `mcp_stdio` provider adds one MCP server. The host starts it for the length of a
+job, lists its tools, and gives the agent one proxy tool per name in `allow`, so a
+tool the server offers but the config does not list never reaches the model. The
+model-facing schema is the server's own `inputSchema`, and its description is the
+server's text: treat both as data from the server.
+
+Every proxied call goes through `control.invoke_tool` like a built-in one. It is
+checked against `agent_grants`, deduplicated by the host-derived idempotency key,
+and recorded in `agent_action_attempts` whether it is allowed or denied. Mote does
+not hand the servers to the SDK's own `mcp_servers` path, so no MCP call bypasses
+that gate. A tool whose config sets `approval = "always"` pauses the job before each
+call and reaches the server only after the operator approves that call.
+
+`env_from_host` names the host variables one server process receives, on top of a
+minimal inherited environment such as `PATH`. Nothing else of the host environment
+reaches it, the values never reach the sandbox or the audit log, and a missing
+variable fails at startup naming the variable, not its value.
+
+A tool with an effect records that effect with the server's result, so rerunning the
+same job returns the stored result instead of calling the server again. A tool with
+`effect = "none"` records no effect, so a rerun reads again on purpose. Delivery is
+still at least once: a worker that dies between the call and its commit leaves the
+call unrecorded, and the retry repeats it. Mote cannot know whether the server
+already acted.
+
+## Host CLI tools
+
+The sandbox has no network, so a CLI that needs the network or a credential cannot
+run in it. A `host_cli` provider runs one such command on the host instead. Offline
+work stays in the sandbox image.
+
+The provider id is the tool name. Its `argv` is a fixed prefix the operator writes,
+and the model supplies only a list of arguments to append. There is no shell between
+the two, so a quote, a pipe or `$(...)` in an argument reaches the program as text.
+
+Each argument must match one of the provider's `allow_args` patterns over its whole
+length, matched with `re.fullmatch`, so a prefix match is not enough and `.` does not
+match a newline. A provider that lists no pattern accepts no arguments at all. An
+argument that matches nothing is denied `denied_argument_not_allowed` inside
+`control.invoke_tool`, which records the attempt before any process starts. An
+unusable pattern fails at startup, like the rest of a bad config.
+
+The process gets `PATH` and the variables named in `env_from_host`, and nothing else
+of the host environment: not `HOME`, not a variable another provider names. Its
+stdin is closed. Each of stdout and stderr is kept up to `max_output_bytes` and
+decoded as UTF-8, replacing what does not decode and any NUL byte (PostgreSQL cannot
+store NUL in JSON) with U+FFFD; the rest is read and dropped so a
+chatty program cannot fill memory or wedge on a full pipe, and the result sets
+`truncated` to `true`. That output is the tool's answer and is stored on its effect
+row, so do not allow-list an argument that makes a program print a credential.
+
+None of this is a sandbox. The command runs with the worker's own privileges, so
+`argv`, `allow_args` and `env_from_host` are the whole boundary: keep the program
+specific and the patterns narrow.
+
+A command that outruns `timeout_s` is killed and reaped. That attempt is recorded as
+`timeout` with no effect row, so a retry of the job may run it again. A command that
+exits non-zero is a normal result instead: it ran, whatever it printed, so the result
+carries `exit_code`, `stdout` and `stderr` and records its effect like any accepted
+call. Delivery stays at least once, as it is for MCP.
+
+CI runs a host CLI tool end to end in `tests/test_host_cli_e2e.py`: `init`, `goal`,
+`grant`, `event` and `work` through the Docker sandbox, with a stand-in program on the
+host. Only the model is scripted, so CI makes no paid model call; a live model run is
+still a separate check.
 
 ## Tool grants
 
@@ -149,12 +216,15 @@ See the [event-driven walkthrough](docs/event-driven.md). Run `personal-agent in
 after upgrading to create its additional tables.
 
 A TOML tool registry selects which of those tools the agent gets and records each
-tool's declared effect; MCP and host CLI providers validate but do not run yet.
-Per-tool grants decide which registered tools a goal may actually call, and a tool
-that requires approval pauses its job until the operator approves or denies the call.
+tool's declared effect and approval. It also adds stdio MCP servers and allow-listed
+host commands, both of which the host runs through the same grants, dedupe and audit
+log; HTTP MCP providers validate but do not run yet. Per-tool grants decide which
+registered tools a goal may actually call, and a tool that requires approval pauses
+its job until the operator approves or denies the call.
 
-Remote event ingestion, real connector delivery, agent-created follow-ups, a
-permission UI, and multi-user management remain future work.
+Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
+servers, agent-created follow-ups, a permission UI, and multi-user management remain
+future work.
 
 The research CLI includes a meeting-reschedule episode, a no-action episode, three
 wake policies, and a local HUD bridge. Run the deterministic reference actor with
