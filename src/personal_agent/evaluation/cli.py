@@ -103,6 +103,7 @@ async def execute(args: argparse.Namespace) -> int:
                     replace(settings, data_dir=directory / "workspace"),
                     engine,
                     output_type=ActionEnvelope,
+                    resumable=False,
                 )
             )
         else:

@@ -25,7 +25,8 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
     monkeypatch.setattr(runtime, "from_env", MagicMock())
     monkeypatch.setattr(runtime, "DockerSandboxClient", lambda docker: client)
     monkeypatch.setattr(runtime, "save_state", lambda path, state: None)
-    monkeypatch.setattr(runtime, "paused_run", AsyncMock(return_value=None))
+    paused_run = AsyncMock(return_value=None)
+    monkeypatch.setattr(runtime, "paused_run", paused_run)
     observed = []
 
     async def run(agent, prompt, *, session, run_config, max_turns):
@@ -52,6 +53,8 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
                 Settings(url, tmp_path, "configured-model", "python:3.12-slim"),
                 engine,
                 output_type=ActionEnvelope if structured else None,
+                # The evaluation CLIs run on a database without the queue tables.
+                resumable=not structured,
             )
             result = await runner({"id": "test-job", "prompt": "Remember a preference"})
             assert (json.loads(result) if structured else result) == (
@@ -62,3 +65,5 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
 
     asyncio.run(scenario())
     assert observed == ["task-test-job"]
+    # Only a worker's runner looks for a paused run; an evaluation runner never does.
+    assert paused_run.await_count == (0 if structured else 1)

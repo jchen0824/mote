@@ -162,9 +162,11 @@ def test_sandbox_cli_wires_workspace_modes_and_fresh_sessions(tmp_path, monkeypa
     actors = {}
 
     class FakeRunner:
-        def __init__(self, settings, engine, output_type):
+        def __init__(self, settings, engine, output_type, resumable):
             self.path = settings.data_dir
             assert output_type is memory_cli.MemoryAnswer
+            # The evaluation database has no queue tables, so no paused-run lookup.
+            assert resumable is False
 
         async def __call__(self, job):
             sessions.append(job["id"])
@@ -203,7 +205,7 @@ def test_slow_snapshot_inventory_yields_before_next_wake(tmp_path, monkeypatch):
     calls = []
 
     class FakeRunner:
-        def __init__(self, settings, engine, output_type):
+        def __init__(self, settings, engine, output_type, resumable):
             self.report = settings.data_dir.parent / "report.json"
 
         async def __call__(self, job):

@@ -184,6 +184,7 @@ class SandboxRunner:
         engine: AsyncEngine,
         output_type: type[BaseModel] | None = None,
         tools: ToolRegistry = NO_TOOLS,
+        resumable: bool = True,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -198,6 +199,9 @@ class SandboxRunner:
         self.engine = engine
         self.output_type = output_type
         self.tools = tools
+        # A worker's jobs live in the queue and can resume a paused run. A standalone
+        # evaluation run has no queue tables and no approvals, so it never looks.
+        self.resumable = resumable
 
     async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
@@ -261,7 +265,7 @@ class SandboxRunner:
                 engine=self.engine,
                 create_tables=True,
             )
-            paused = await paused_run(self.engine, job["id"])
+            paused = await paused_run(self.engine, job["id"]) if self.resumable else None
             start: str | RunState[None] = job["prompt"]
             if paused is not None:
                 start = await RunState.from_string(agent, paused.state)
