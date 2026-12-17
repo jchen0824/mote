@@ -596,6 +596,9 @@ async def _decide(
     await connection.execute(
         insert(effects).values(
             id=effect_id,
+            # Stamped while the goal lock is held, so effects on one goal sort in the
+            # order they happened; now() would give the transaction's start instead.
+            created_at=func.clock_timestamp(),
             goal_id=goal["id"],
             revision=goal["revision"],
             tool=spec.name,
@@ -636,6 +639,7 @@ async def invoke_tool(
         await connection.execute(
             insert(attempts).values(
                 id=str(uuid4()),
+                created_at=func.clock_timestamp(),
                 job_id=job_id,
                 tool=spec.name,
                 arguments={

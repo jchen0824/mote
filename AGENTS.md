@@ -143,6 +143,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   Only public observations reach the model; private fixtures stay on the host.
   The memory experiment probes retention and revision without prior answers in
   observations; its reset arm removes all workspace state, not just SDK memory.
+  The registry-tools scenario runs one job through the real worker and grants and is
+  graded from the audit log and a stand-in MCP server's journal, never the actor's claims.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes
   the same Make targets. CI runs checks; GitHub branch rules make them merge gates.
 - `tests/`: ordinary tests plus explicitly marked PostgreSQL/Docker integration tests.
