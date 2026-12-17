@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control, runtime
@@ -132,6 +133,44 @@ def test_a_long_send_is_compared_in_full_not_as_its_audit_prefix(database, tmp_p
     code, report = run_cli(tmp_path, "reference")
     assert code == 0 and report["metrics"]["allowed_calls"] == 1
     assert report["metrics"]["brief_sent"] is False and report["metrics"]["reward"] == 0
+
+
+@pytest.mark.integration
+def test_calls_are_ordered_by_when_they_ran_not_when_their_transaction_began(
+    database, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("EVAL_DATABASE_URL", database)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    send = tools_cli.ReferenceToolsRunner._send
+    called = []
+
+    async def slow_send(self, arguments):
+        called.append(datetime.now(UTC))
+        await asyncio.sleep(1)
+        return await send(self, arguments)
+
+    monkeypatch.setattr(tools_cli.ReferenceToolsRunner, "_send", slow_send)
+    code, report = run_cli(tmp_path, "reference")
+    assert code == 0 and report["metrics"]["reward"] == 1
+
+    async def stamps():
+        engine = create_async_engine(database)
+        try:
+            async with engine.connect() as connection:
+                query = (
+                    select(control.attempts.c.created_at, control.effects.c.created_at)
+                    .join(control.effects, control.effects.c.id == control.attempts.c.effect_id)
+                    .where(control.attempts.c.tool == SEND)
+                )
+                return (await connection.execute(query)).one()
+        finally:
+            await engine.dispose()
+
+    attempt_at, effect_at = asyncio.run(stamps())
+    # The executor ran inside the send's transaction, after it began. A stamp taken at
+    # the transaction's start would come before the call; these come after it.
+    assert (effect_at - called[0]).total_seconds() >= 0.9
+    assert attempt_at >= effect_at
 
 
 @pytest.mark.integration
