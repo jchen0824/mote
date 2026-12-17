@@ -44,7 +44,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="Evaluate granted and denied registry tools")
     result.add_argument("--actor", choices=("reference", "sandbox"), default="reference")
     result.add_argument("--seed", type=int, default=0)
-    result.add_argument("--job-timeout", type=float, default=300)
+    result.add_argument("--job-timeout", type=positive_seconds, default=300)
     result.add_argument("--output-dir", type=Path, default=Path("eval-results"))
     return result
 
@@ -84,11 +84,20 @@ async def prepare(engine: AsyncEngine, definition: ToolsScenario) -> str:
     return job_id
 
 
+def positive_seconds(value: str) -> float:
+    seconds = float(value)
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError("must be more than 0 seconds")
+    return seconds
+
+
 async def stop(engine: AsyncEngine, job_id: str, error: str) -> None:
+    # The timeout can fire before the worker claims the job, so a queued job is
+    # finished too; either would block the next trial's check for open work.
     async with engine.begin() as connection:
         await connection.execute(
             update(jobs)
-            .where(jobs.c.id == job_id, jobs.c.status == "running")
+            .where(jobs.c.id == job_id, jobs.c.status.in_(("queued", "running")))
             .values(status="failed", error=error)
         )
 
@@ -175,8 +184,8 @@ async def execute(args: argparse.Namespace) -> int:
         try:
             ran = await asyncio.wait_for(run_once(engine, runner), args.job_timeout)
         except TimeoutError:
-            # Cancelling run_once stops the runner but leaves the row running, which
-            # would block every later trial on this database. Nothing runs it now.
+            # Cancelling run_once leaves the row queued or running, which would block
+            # every later trial on this database. Nothing runs it now.
             await stop(engine, job_id, "evaluation_timeout")
             report["error"] = "evaluation_timeout"
         except Exception as exc:

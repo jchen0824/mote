@@ -224,6 +224,34 @@ def test_a_timed_out_run_is_failed_graded_and_frees_the_database(database, tmp_p
 
 
 @pytest.mark.integration
+def test_a_timeout_before_the_worker_claims_the_job_still_frees_the_database(
+    database, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("EVAL_DATABASE_URL", database)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    async def never_claims(engine, runner):
+        await asyncio.sleep(60)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tools_cli, "run_once", never_claims)
+        args = argparse.Namespace(
+            actor="reference", seed=0, job_timeout=0.5, output_dir=tmp_path / "unclaimed"
+        )
+        assert asyncio.run(tools_cli.execute(args)) == 1
+    [path] = (tmp_path / "unclaimed").glob("*/report.json")
+    report = json.loads(path.read_text())
+    assert report["status"] == "failed" and report["job"]["error"] == "evaluation_timeout"
+    assert report["ledger"] == [] and report["metrics"]["reward"] == 0
+    assert run_cli(tmp_path / "next", "reference")[0] == 0
+
+
+def test_the_job_timeout_must_be_positive():
+    with pytest.raises(SystemExit):
+        tools_cli.parser().parse_args(["--actor", "reference", "--job-timeout", "0"])
+
+
+@pytest.mark.integration
 def test_the_cli_refuses_a_database_with_queued_work(database, tmp_path, monkeypatch):
     monkeypatch.setenv("EVAL_DATABASE_URL", database)
     monkeypatch.delenv("DATABASE_URL", raising=False)
