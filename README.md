@@ -240,6 +240,11 @@ A separate [memory experiment](docs/memory-evaluation.md) tests preference reten
 and revision across fresh conversations, comparing a persistent workspace with a
 reset workspace. Run its deterministic fixture with `uv run personal-agent-memory-eval`.
 
+The [registry-tools scenario](docs/evaluation.md#registry-tools-granted-and-denied-calls)
+runs a job through the real worker and grants, and reports the MCP calls the host
+allowed and denied from the audit log. Run its reference actor with
+`EVAL_DATABASE_URL=... uv run personal-agent-tools-eval` against a fresh database.
+
 See [evaluation setup and scoring](docs/evaluation.md) before interpreting results.
 The reference actor validates the fixture; its scores are not model performance.
 

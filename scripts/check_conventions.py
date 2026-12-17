@@ -105,6 +105,8 @@ def check(root: Path) -> list[str]:
         "evaluation/episode",
         "evaluation/reference",
         "evaluation/memory",
+        "evaluation/tools_scenario",
+        "evaluation/tools_reference",
     ):
         path = f"src/personal_agent/{name}.py"
         errors.extend(import_errors((root / path).read_text(), path))

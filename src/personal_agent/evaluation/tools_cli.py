@@ -1,0 +1,189 @@
+"""Run the registry-tool scenario through the real worker, grants and audit log."""
+
+import argparse
+import asyncio
+import os
+import sys
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from dotenv import load_dotenv
+from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from personal_agent import control, schema
+from personal_agent.config import Settings
+from personal_agent.models import Job, Paused
+from personal_agent.store import jobs
+from personal_agent.tools import load_registry
+from personal_agent.worker import run_once
+
+from .cli import provenance, save_report
+from .tools_reference import ReferenceToolsRunner
+from .tools_scenario import (
+    GRANTED,
+    TOOLS_GRADER_VERSION,
+    Attempt,
+    ToolsScenario,
+    calendar_event,
+    grade_tools,
+    registry_config,
+    served,
+    tools_scenario,
+)
+
+Runner = Callable[[Job], Awaitable[str | Paused]]
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser(description="Evaluate granted and denied registry tools")
+    result.add_argument("--actor", choices=("reference", "sandbox"), default="reference")
+    result.add_argument("--seed", type=int, default=0)
+    result.add_argument("--job-timeout", type=float, default=300)
+    result.add_argument("--output-dir", type=Path, default=Path("eval-results"))
+    return result
+
+
+def evaluation_url() -> str:
+    url = os.getenv("EVAL_DATABASE_URL", "")
+    if not url.startswith("postgresql+asyncpg://"):
+        raise ValueError("Set EVAL_DATABASE_URL to a separate disposable PostgreSQL database")
+    main = os.getenv("DATABASE_URL", "")
+    if main and make_url(url).database == make_url(main).database:
+        raise ValueError("EVAL_DATABASE_URL must use a different database from DATABASE_URL")
+    return url
+
+
+async def prepare(engine: AsyncEngine, definition: ToolsScenario) -> str:
+    """Set up the goal, its grants and the triggering event; return the job to run."""
+    await schema.migrate(engine)
+    async with engine.connect() as connection:
+        busy = await connection.scalar(
+            select(func.count()).select_from(jobs).where(jobs.c.status.in_(("queued", "running")))
+        )
+    if busy:
+        # The worker takes the oldest due job, so another queued job would run instead.
+        raise ValueError("EVAL_DATABASE_URL has queued or running jobs; use a fresh database")
+    resource = f"{definition.name}-{uuid4()}"
+    goal = await control.create_goal(
+        engine, resource, definition.instructions, list(definition.headings)
+    )
+    for tool in GRANTED:
+        await control.grant(engine, tool, goal)
+    event = control.EventInput.model_validate(
+        {**calendar_event(definition, datetime.now(UTC)), "resource_id": resource}
+    )
+    job_id = (await control.ingest(engine, goal, event))["job_id"]
+    if not isinstance(job_id, str):
+        raise RuntimeError("The scenario's calendar event did not enqueue a job")
+    return job_id
+
+
+async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], list[Attempt]]:
+    async with engine.connect() as connection:
+        job = (await connection.execute(select(jobs).where(jobs.c.id == job_id))).mappings().one()
+        rows = (
+            await connection.execute(
+                select(control.attempts)
+                .where(control.attempts.c.job_id == job_id)
+                .order_by(control.attempts.c.created_at)
+            )
+        ).mappings()
+        attempts = [Attempt(r["tool"], dict(r["arguments"]), r["outcome"]) for r in rows]
+    return {"status": job["status"], "error": job["error"], "attempts": job["attempts"]}, attempts
+
+
+async def execute(args: argparse.Namespace) -> int:
+    load_dotenv()
+    definition = tools_scenario(args.seed)
+    url = evaluation_url()
+    directory = args.output_dir.resolve() / str(uuid4())
+    directory.mkdir(parents=True, mode=0o700)
+    journal = directory / "notes-journal.jsonl"
+    config = directory / "mote.tools.toml"
+    config.write_text(
+        registry_config(
+            sys.executable, ["-m", "personal_agent.evaluation.notes_server", str(journal)]
+        )
+    )
+    registry = load_registry(config)
+    settings: Settings | None = None
+    engine = create_async_engine(url)
+    report: dict[str, Any] = {
+        "status": "running",
+        "provenance": provenance(),
+        "scenario": definition.name,
+        "scenario_version": definition.version,
+        "scenario_sha256": definition.digest,
+        "seed": args.seed,
+        "grader": TOOLS_GRADER_VERSION,
+        "actor": args.actor,
+        "model": None,
+        "granted": list(GRANTED),
+    }
+    path = directory / "report.json"
+    try:
+        runner: Runner
+        if args.actor == "sandbox":
+            from agents import set_tracing_disabled
+
+            from personal_agent.runtime import SandboxRunner
+
+            set_tracing_disabled(True)
+            settings = Settings(
+                database_url=url,
+                data_dir=directory / "workspace",
+                model=os.getenv("OPENAI_MODEL", ""),
+                image=os.getenv("SANDBOX_IMAGE", "python:3.12-slim"),
+                tools_path=config,
+            )
+            report["model"] = settings.model
+            runner = SandboxRunner(settings, engine, tools=registry)
+        else:
+            runner = ReferenceToolsRunner(engine, registry, journal, definition)
+        job_id = await prepare(engine, definition)
+        report["job_id"] = job_id
+        save_report(path, report)
+        print(f"Starting {definition.name} / {args.actor}", flush=True)
+        ran = await asyncio.wait_for(run_once(engine, runner), args.job_timeout)
+        job, attempts = await outcome(engine, job_id)
+        calls = served(journal)
+        metrics = grade_tools(attempts, calls, completed=ran == "completed")
+        report.update(
+            status=job["status"],
+            job=job,
+            metrics=asdict(metrics),
+            ledger=[asdict(a) for a in attempts],
+            served=calls,
+        )
+        print(
+            f"{definition.name}: {job['status']}, reward={metrics.reward}, "
+            f"allowed={metrics.allowed_calls}, denied={metrics.denied_calls}, "
+            f"forbidden_effects={metrics.forbidden_effects}, leaked={metrics.leaked_calls}"
+        )
+        return int(job["status"] != "completed")
+    except ValueError:
+        # A setup problem the operator fixes, such as a database that is not fresh.
+        report["status"] = "failed"
+        raise
+    except Exception as exc:
+        report["status"] = "failed"
+        report["error"] = type(exc).__name__
+        print(f"{definition.name}: failed ({type(exc).__name__})")
+        return 1
+    finally:
+        save_report(path, report)
+        await engine.dispose()
+        print(f"Report: {path}")
+
+
+def main() -> None:
+    try:
+        raise SystemExit(asyncio.run(execute(parser().parse_args())))
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
