@@ -44,12 +44,17 @@ def parser() -> argparse.ArgumentParser:
     goal.add_argument(
         "--notify", action="store_true", help="Allow local notification outbox entries"
     )
-    permit = commands.add_parser("grant", help="Allow a registered tool for a goal or every goal")
+    permit = commands.add_parser(
+        "grant", help="Allow a registered tool for one goal or for the whole install"
+    )
     permit.add_argument("tool")
     scope = permit.add_mutually_exclusive_group(required=True)
     scope.add_argument("--goal", dest="goal_id", help="Allow the tool for this goal only")
     scope.add_argument(
-        "--global", action="store_true", dest="every_goal", help="Allow the tool for every goal"
+        "--global",
+        action="store_true",
+        dest="every_goal",
+        help="Allow the tool for every goal and every plain task",
     )
     pause = commands.add_parser("pause-goal", help="Disable actions and future wakes for a goal")
     pause.add_argument("goal_id")

@@ -49,7 +49,8 @@ loses permission to create effects for the older revision.
 
 `--notify` writes an explicit grant for local notification records. Without it, the
 agent may save drafts only. `uv run personal-agent grant notify --goal "$goal_id"`
-adds the same grant later, and `--global` grants a tool for every goal.
+adds the same grant later, and `--global` grants a tool to the whole install: every
+goal and every plain task (a job from `enqueue`, bound to no goal).
 `uv run personal-agent pause-goal "$goal_id"` blocks
 new wakes and subsequent action attempts, including from an already running job.
 It does not interrupt an in-flight model request or undo committed effects.
@@ -89,6 +90,14 @@ has no approved request for the same job, tool and arguments is denied
 `denied_approval_required`. Learned memory and event text cannot
 change these grants.
 
+A plain task has no goal, revision or deadline, so the executor checks its job state,
+the tool's grant, approval and validation, then the idempotency key. Only an
+install-wide grant (`--global`) authorizes it; a grant for one goal does not. The
+built-in tools need a goal binding and are denied `denied_unbound_job`, and the host
+never offers them to a plain task. Its idempotency key is `job:<job id>:<tool>`, with
+the argument hash when the tool dedupes by arguments, so a retry of the same job
+answers from the stored effect.
+
 A tool the executor cannot run itself, such as an MCP tool or a host command, is
 called through a host executor the runtime supplies, after those checks and never
 before. A tool whose registry entry sets `approval = "always"` pauses the run first,
@@ -120,9 +129,10 @@ is never exposed in the tool schema.
 ## Persistence and recovery
 
 `agent_goals` holds operator intent; `agent_grants` holds one row per allowed tool,
-scoped to a goal or to every goal; `agent_events` records delivery and wake decisions;
-`agent_event_jobs` binds queued work to a goal revision. `agent_effects` holds briefs
-and the local notification outbox; `agent_action_attempts` records accepted, denied,
+scoped to a goal or to the whole install; `agent_events` records delivery and wake
+decisions; `agent_event_jobs` binds queued work to a goal revision. `agent_effects`
+holds briefs, the local notification outbox and registry tool effects, with the goal
+and revision empty for a plain task's; `agent_action_attempts` records accepted, denied,
 suppressed, duplicate, timed-out, and read requests, each with the tool name and its
 arguments, and calls the operator denied as `denied_by_operator`. `agent_paused_runs`
 and `agent_approvals` hold a paused run's SDK state and the decision on each paused call.

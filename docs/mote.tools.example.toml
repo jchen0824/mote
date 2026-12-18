@@ -29,7 +29,8 @@ default_effect = "none"
 
 # A tool that leaves the host needs an explicit approval; there is no implicit default.
 # grant defaults to "goal" for a tool with an effect, so `personal-agent grant
-# github__comment --goal GOAL_ID` must run before the agent may call it. dedupe
+# github__comment --goal GOAL_ID` must run before the agent may call it for that goal;
+# `--global` allows it for every goal and for plain tasks from `enqueue`. dedupe
 # "arguments" gives each distinct call its own idempotency key, and the server's
 # result is stored with the effect, so a rerun of the job answers from that record
 # instead of calling again. Delivery is still at least once: a worker that dies

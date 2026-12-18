@@ -70,13 +70,16 @@ def test_idempotency_key_follows_the_tool_dedupe_policy():
     changed = {"text": "Status\nMoved", "to": "ops"}
     key = control.idempotency_key
     # Built-ins keep one effect per revision, whatever the retry says.
-    assert key("goal-1", 2, SAVE_BRIEF, first) == "goal-1:2:save_brief"
-    assert key("goal-1", 2, SAVE_BRIEF, changed) == key("goal-1", 2, SAVE_BRIEF, first)
+    assert key("goal-1:2", SAVE_BRIEF, first) == "goal-1:2:save_brief"
+    assert key("goal-1:2", SAVE_BRIEF, changed) == key("goal-1:2", SAVE_BRIEF, first)
     # Argument dedupe ignores key order and separates genuinely different calls.
-    assert key("goal-1", 2, SEND_EMAIL, first) == key("goal-1", 2, SEND_EMAIL, second)
-    assert key("goal-1", 2, SEND_EMAIL, changed) != key("goal-1", 2, SEND_EMAIL, first)
-    assert key("goal-1", 3, SEND_EMAIL, first) != key("goal-1", 2, SEND_EMAIL, first)
-    assert key("goal-1", 2, SEND_EMAIL, first).startswith("goal-1:2:send_email:")
+    assert key("goal-1:2", SEND_EMAIL, first) == key("goal-1:2", SEND_EMAIL, second)
+    assert key("goal-1:2", SEND_EMAIL, changed) != key("goal-1:2", SEND_EMAIL, first)
+    assert key("goal-1:3", SEND_EMAIL, first) != key("goal-1:2", SEND_EMAIL, first)
+    assert key("goal-1:2", SEND_EMAIL, first).startswith("goal-1:2:send_email:")
+    # A plain task's calls are scoped to its job, so jobs never share an effect.
+    assert key("job:a", SEND_EMAIL, first).startswith("job:a:send_email:")
+    assert key("job:a", SEND_EMAIL, first) != key("job:b", SEND_EMAIL, first)
 
 
 @pytest.mark.integration

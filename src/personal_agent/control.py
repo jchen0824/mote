@@ -2,6 +2,10 @@
 
 Only the operator calls ingestion. Model tools receive a host-bound job ID, never
 credentials or a caller-supplied goal identity. Effects here are local DB records.
+
+A job is either bound to a goal by an event, or a plain task the operator enqueued.
+A plain task has no goal or revision, so its calls are authorized by install-wide
+grants alone and its effects are keyed to the job.
 """
 
 import json
@@ -14,6 +18,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     ColumnElement,
     DateTime,
@@ -55,7 +60,7 @@ grants = Table(
     metadata,
     Column("id", String, primary_key=True),
     Column("tool", String, nullable=False),
-    # A NULL goal is a grant for every goal; the operator writes both kinds.
+    # A NULL goal is an install-wide grant: every goal and every plain task.
     Column("goal_id", String, ForeignKey(goals.c.id)),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
     UniqueConstraint("tool", "goal_id", postgresql_nulls_not_distinct=True),
@@ -83,8 +88,9 @@ effects = Table(
     "agent_effects",
     metadata,
     Column("id", String, primary_key=True),
-    Column("goal_id", String, ForeignKey(goals.c.id), nullable=False),
-    Column("revision", Integer, nullable=False),
+    # A plain task's effect has no goal and no revision; it belongs to its job alone.
+    Column("goal_id", String, ForeignKey(goals.c.id)),
+    Column("revision", Integer),
     Column("tool", String, nullable=False),
     Column("job_id", String, ForeignKey(jobs.c.id), nullable=False),
     Column("arguments", JSONB, nullable=False),
@@ -92,6 +98,9 @@ effects = Table(
     Column("result", JSONB),
     Column("idempotency_key", String, nullable=False, unique=True),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    CheckConstraint(
+        "(goal_id IS NULL) = (revision IS NULL)", name="agent_effects_goal_revision_check"
+    ),
 )
 attempts = Table(
     "agent_action_attempts",
@@ -160,7 +169,7 @@ async def create_goal(
 
 
 async def grant(engine: AsyncEngine, tool: str, goal_id: str | None) -> str:
-    """Allow one tool for one goal, or for every goal when goal_id is None."""
+    """Allow one tool for one goal, or install-wide (every goal and plain task) for None."""
     async with engine.begin() as connection:
         if goal_id is not None and not await connection.scalar(
             select(goals.c.id).where(goals.c.id == goal_id)
@@ -354,11 +363,13 @@ async def read_goal(engine: AsyncEngine, job_id: str) -> dict[str, object] | Non
         return await _goal_state(connection, job_id)
 
 
-def idempotency_key(
-    goal_id: str, revision: int, spec: ToolSpec, arguments: Mapping[str, object]
-) -> str:
-    """Derive effect identity on the host. The model cannot choose or replay it."""
-    key = f"{goal_id}:{revision}:{spec.name}"
+def idempotency_key(scope: str, spec: ToolSpec, arguments: Mapping[str, object]) -> str:
+    """Derive effect identity on the host. The model cannot choose or replay it.
+
+    The scope is `goal:revision` for a goal-bound job and `job:<id>` for a plain task,
+    so a retried plain task finds the effects its earlier attempt recorded.
+    """
+    key = f"{scope}:{spec.name}"
     if spec.dedupe == "revision":
         return key
     return f"{key}:{arguments_hash(arguments)}"
@@ -460,11 +471,12 @@ POLICIES: dict[str, tuple[Policy, ...]] = {
 }
 
 
-async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str) -> bool:
+async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str | None) -> bool:
+    """Find a grant for this call. A plain task (no goal) accepts install-wide grants only."""
     if spec.grant == "none":
         return True
     scopes: list[ColumnElement[bool]] = [grants.c.goal_id.is_(None)]
-    if spec.grant == "goal":
+    if spec.grant == "goal" and goal_id is not None:
         scopes.append(grants.c.goal_id == goal_id)
     return bool(
         await connection.scalar(
@@ -525,7 +537,7 @@ async def _decide(
         .one_or_none()
     )
     if binding is None:
-        return Decision("denied_unbound_job")
+        return await _decide_plain(connection, job_id, spec, arguments, executor, validate)
     if spec.kind == "builtin" and spec.effect == "none":
         if not await _granted(connection, spec, binding["goal_id"]):
             return Decision("denied_permission")
@@ -563,6 +575,53 @@ async def _decide(
     validator = VALIDATORS.get(spec.name) if builtin else validate
     if validator is not None and (invalid := validator(arguments)):
         return Decision(invalid)
+    return await _apply(
+        connection, job_id, spec, arguments, executor, goal, f"{goal['id']}:{goal['revision']}", at
+    )
+
+
+async def _decide_plain(
+    connection: AsyncConnection,
+    job_id: str,
+    spec: ToolSpec,
+    arguments: Mapping[str, object],
+    executor: Executor | None,
+    validate: Validator | None,
+) -> Decision:
+    """Authorize one call of a plain task: a job the operator enqueued, bound to no goal.
+
+    The built-in tools read and write goal state, so they stay with goal-bound jobs.
+    A registry tool needs no grant when its spec says so, and otherwise an install-wide
+    grant (`grant --global`); a grant for one goal never reaches a plain task.
+    """
+    # No goal row to lock, so the job row serializes this job's calls instead.
+    status = await connection.scalar(
+        select(jobs.c.status).where(jobs.c.id == job_id).with_for_update()
+    )
+    if status is None or spec.kind == "builtin":
+        return Decision("denied_unbound_job")
+    if status != "running":
+        return Decision("denied_inactive_job")
+    if not await _granted(connection, spec, None):
+        return Decision("denied_permission")
+    if not await _approved(connection, job_id, spec, arguments):
+        return Decision("denied_approval_required")
+    if validate is not None and (invalid := validate(arguments)):
+        return Decision(invalid)
+    return await _apply(connection, job_id, spec, arguments, executor, None, f"job:{job_id}")
+
+
+async def _apply(
+    connection: AsyncConnection,
+    job_id: str,
+    spec: ToolSpec,
+    arguments: Mapping[str, object],
+    executor: Executor | None,
+    goal: Goal | None,
+    scope: str,
+    at: datetime | None = None,
+) -> Decision:
+    """Deduplicate, check policy, call and record one authorized, validated call."""
     external: Executor | None = None
     if spec.kind != "builtin":
         if executor is None:
@@ -572,7 +631,7 @@ async def _decide(
             # An external read is audited but records no effect, so a later job reads again.
             return await _external_call(executor, arguments, "read")
         external = executor
-    key = idempotency_key(goal["id"], goal["revision"], spec, arguments)
+    key = idempotency_key(scope, spec, arguments)
     existing = (
         (await connection.execute(select(effects).where(effects.c.idempotency_key == key)))
         .mappings()
@@ -580,9 +639,10 @@ async def _decide(
     )
     if existing is not None:
         return Decision("duplicate", existing["id"], existing["result"])
-    for policy in POLICIES.get(spec.name, ()) if builtin else ():
-        if refused := await policy(connection, goal, arguments, at):
-            return Decision(refused)
+    if goal is not None and at is not None and spec.kind == "builtin":
+        for policy in POLICIES.get(spec.name, ()):
+            if refused := await policy(connection, goal, arguments, at):
+                return Decision(refused)
     result = None
     if external is not None:
         # The call happens here, inside the transaction that records it, and only once
@@ -596,11 +656,11 @@ async def _decide(
     await connection.execute(
         insert(effects).values(
             id=effect_id,
-            # Stamped while the goal lock is held, so effects on one goal sort in the
-            # order they happened; now() would give the transaction's start instead.
+            # Stamped while the goal or job lock is held, so effects on one goal or job
+            # sort in the order they happened; now() would give the transaction's start.
             created_at=func.clock_timestamp(),
-            goal_id=goal["id"],
-            revision=goal["revision"],
+            goal_id=goal["id"] if goal is not None else None,
+            revision=goal["revision"] if goal is not None else None,
             tool=spec.name,
             job_id=job_id,
             arguments=arguments,

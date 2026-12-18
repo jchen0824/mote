@@ -48,7 +48,10 @@ executor. A command killed at `timeout_s` is reaped and recorded as `timeout` wi
 no effect row; a non-zero exit is the program's own answer and records its effect.
 Cap each output stream at `max_output_bytes`, drain the rest, and set `truncated`.
 
-Permission lives in `agent_grants`, keyed by tool and by goal or by every goal. Adding
+Permission lives in `agent_grants`, keyed by tool and by goal or by the whole install
+(goal NULL). A plain task, a job with no goal binding, gets registry tools but not
+the built-ins; only install-wide grants authorize it, and its effects are keyed by
+`job:<id>` with no goal or revision. Keep goal grants from reaching plain tasks. Adding
 a tool means adding its spec, its grant, and whatever per-tool validation and policy
 checks `control.py` applies before it records an effect. Grants cannot be read or
 written by the model. There is no `create_all`: `personal_agent.schema.migrate` applies
