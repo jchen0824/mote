@@ -484,17 +484,18 @@ async def build_tools(
     job_id: str,
     remote: Mapping[str, RemoteTool] | None = None,
 ) -> list[Tool]:
-    """Give the agent the built-in tools, MCP proxies and host CLIs for this job."""
+    """Give the agent the built-in tools, MCP proxies and host CLIs for this job.
+
+    A plain task, a job bound to no goal, gets the MCP proxies and host CLIs but not
+    the built-ins, which read and write goal state. Grants still decide every call.
+    """
     connected = remote or {}
     specs = {spec.name: spec for spec in registry.specs if spec.kind == "builtin"}
     commands = {command.provider: command for command in registry.commands}
     proxies = [spec for spec in registry.specs if spec.name in connected]
     runnable = [spec for spec in registry.specs if spec.name in commands]
-    if not specs and not proxies and not runnable:
-        return []
-    if await control.read_goal(engine, job_id) is None:
-        # Nothing the host binds can act for a job with no goal binding.
-        return []
+    if specs and await control.read_goal(engine, job_id) is None:
+        specs = {}
     tools: list[Tool] = await event_tools(engine, job_id, specs) if specs else []
     tools += [proxy_tool(engine, job_id, spec, connected[spec.name]) for spec in proxies]
     tools += [host_cli_tool(engine, job_id, spec, commands[spec.name]) for spec in runnable]
