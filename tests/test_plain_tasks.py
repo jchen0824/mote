@@ -2,18 +2,21 @@
 
 import asyncio
 import json
+import os
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
 from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control, runtime
+from personal_agent.config import Settings
 from personal_agent.store import enqueue, jobs, list_jobs, retry
 from personal_agent.tools import BUILTIN_SPECS, load_registry
 from personal_agent.worker import run_once
@@ -250,6 +253,82 @@ def test_an_effect_has_both_goal_and_revision_or_neither(database):
                             idempotency_key="half",
                         )
                     )
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("RUN_SANDBOX_TESTS") != "1",
+    reason="Set RUN_SANDBOX_TESTS=1 with Docker running and python:3.12-slim available",
+)
+@pytest.mark.parametrize("approve", [True, False])
+def test_a_plain_task_pauses_for_the_operator_like_any_other_job(
+    database, tmp_path, monkeypatch, approve
+):
+    """An approval tool pauses an enqueued job, and the operator's decision resolves it."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
+    # Memory consolidation calls the model API when the sandbox closes; fail it fast.
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("OPENAI_AGENTS_DISABLE_TRACING", "1")
+    journal = tmp_path / "journal.jsonl"
+    config = write_config(tmp_path, journal)
+    config.write_text(config.read_text().replace('approval = "never"', 'approval = "always"'))
+    registry = load_registry(config)
+    arguments = {"args": ["--text=hello"]}
+    scripts = [
+        ScriptedModel([[function_call("notes", arguments, call_id="call_1")]]),
+        ScriptedModel([[assistant_message("Noted." if approve else "Left it.")]]),
+    ]
+    sandbox_agent = runtime.SandboxAgent
+
+    def scripted_agent(**options):
+        return sandbox_agent(**{**options, "model": scripts.pop(0)})
+
+    monkeypatch.setattr(runtime, "SandboxAgent", scripted_agent)
+    settings = Settings(database, tmp_path / "workspace", "test-model", "python:3.12-slim")
+
+    async def run_in_fresh_worker():
+        engine = create_async_engine(database)
+        try:
+            return await run_once(engine, runtime.SandboxRunner(settings, engine, tools=registry))
+        finally:
+            await engine.dispose()
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            await control.grant(engine, "notes", None)
+            job_id = await enqueue(engine, "Write a note", datetime.now(UTC), "plain")
+            assert await run_in_fresh_worker() == "waiting_approval"
+            # The pause comes before the call, so nothing has run on the host yet.
+            assert runs(journal) == []
+            [request] = await control.list_approvals(engine)
+            assert (request["job_id"], request["tool"]) == (job_id, "notes")
+            assert request["arguments"] == arguments
+            await control.decide_approval(engine, request["id"], approve)
+            assert await run_in_fresh_worker() == "completed"
+            [job] = await list_jobs(engine)
+            assert job["result"] == ("Noted." if approve else "Left it.")
+            state = await control.inspect_state(engine)
+            notes = [a for a in state["agent_action_attempts"] if a["tool"] == "notes"]
+            if approve:
+                assert len(runs(journal)) == 1
+                [effect] = state["agent_effects"]
+                assert (effect["job_id"], effect["goal_id"], effect["revision"]) == (
+                    job_id,
+                    None,
+                    None,
+                )
+                assert effect["idempotency_key"].startswith(f"job:{job_id}:notes:")
+                assert [a["outcome"] for a in notes] == ["accepted"]
+            else:
+                assert runs(journal) == []
+                assert state["agent_effects"] == []
+                assert [a["outcome"] for a in notes] == ["denied_by_operator"]
+            assert not scripts
         finally:
             await engine.dispose()
 
