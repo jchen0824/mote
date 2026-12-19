@@ -112,7 +112,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   goes through `invoke_tool`, which authorizes it against `agent_grants`, derives the
   idempotency key, and writes the attempt row in the effect's transaction. Tool
   identities, keys and clocks are host-bound; event text and memory cannot grant
-  permissions. Local notification records are not external delivery. A tool this
+  permissions. A plain task (a job with no goal binding) gets registry tools but not
+  the built-ins; only an install-wide grant (goal NULL) authorizes it, and its effect
+  rows have no goal or revision and an idempotency key scoped to the job. Local notification records are not external delivery. A tool this
   module cannot run itself takes an `executor` from the host, called only after the
   grant, validation, dedupe and policy checks pass; its result is stored on the effect
   row, so a rerun of the same job returns it without calling again. A call that leaves

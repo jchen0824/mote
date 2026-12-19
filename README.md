@@ -126,7 +126,8 @@ still a separate check.
 ## Tool grants
 
 A registered tool still needs a grant before the agent may call it. Grants are rows
-in `agent_grants`, one per tool, and each one covers a single goal or every goal.
+in `agent_grants`, one per tool, and each one covers a single goal or the whole
+install: every goal and every plain task.
 
 ```sh
 uv run personal-agent grant notify --goal "$goal_id"
@@ -137,6 +138,25 @@ uv run personal-agent grant notify --global
 the goal. Tools whose registry entry sets `grant = "none"`, such as `read_goal`, need
 no grant. A call with no matching grant is denied as `denied_permission` and recorded
 in `agent_action_attempts`, which also records read-only calls.
+
+### Plain tasks
+
+A plain task is a job from `personal-agent enqueue`, bound to no goal. It gets the
+registry's MCP proxy tools and host commands, never the built-in `read_goal`,
+`save_brief` and `notify`, which read and write goal state. A plain task may call a
+tool whose registry entry sets `grant = "none"` (the default for `effect = "none"`),
+and any other tool only under an install-wide grant:
+
+```sh
+uv run personal-agent grant notes --global
+```
+
+A grant for one goal never reaches a plain task, so the same call is denied as
+`denied_permission`. Approvals apply to plain tasks as to any other job. A plain
+task's effects carry its job ID and no goal or revision, and its idempotency key is
+scoped to the job, so `personal-agent retry` answers a call the job already made from
+the stored result instead of calling again. Another job with the same arguments is
+another effect.
 
 Databases created before grants existed keep `agent_goals.allow_notify`. Run
 `uv run personal-agent init` to upgrade one: an existing database is stamped at the
@@ -167,7 +187,8 @@ denies a call with other arguments as `denied_approval_required`.
 `personal-agent init` applies the Alembic revisions in
 [src/personal_agent/migrations](src/personal_agent/migrations), so it both creates a
 new database and upgrades an old one. Revision `0001` is the schema this project had
-before per-tool grants; `0002` adds `agent_grants` and the server-derived effect key.
+before per-tool grants; `0002` adds `agent_grants` and the server-derived effect key;
+`0003` adds approvals; `0004` lets an effect of a plain task have no goal or revision.
 
 A database that already has Mote tables but no `alembic_version` table predates
 Alembic. `init` stamps it at `0001` and upgrades from there, and refuses with a clear
@@ -219,8 +240,8 @@ A TOML tool registry selects which of those tools the agent gets and records eac
 tool's declared effect and approval. It also adds stdio MCP servers and allow-listed
 host commands, both of which the host runs through the same grants, dedupe and audit
 log; HTTP MCP providers validate but do not run yet. Per-tool grants decide which
-registered tools a goal may actually call, and a tool that requires approval pauses
-its job until the operator approves or denies the call.
+registered tools a goal or a plain task may actually call, and a tool that requires
+approval pauses its job until the operator approves or denies the call.
 
 Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
 servers, agent-created follow-ups, a permission UI, and multi-user management remain
