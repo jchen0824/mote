@@ -170,6 +170,10 @@ call. The job moves to `waiting_approval`, its SDK run state is saved in
 `agent_paused_runs`, and each paused call waits in `agent_approvals` with its tool
 name and arguments. The worker skips the job until every call has a decision.
 
+`APPROVAL_ID` is the UUID Mote makes for each request, as `personal-agent approvals`
+lists it. The model provider's call id is kept on the row only to resume the saved
+run; it is not the request's identity, and a provider may reuse it.
+
 ```sh
 uv run personal-agent approvals
 uv run personal-agent approve APPROVAL_ID
@@ -179,8 +183,14 @@ uv run personal-agent deny APPROVAL_ID
 After the last decision the job is queued again, and the next worker resumes the
 saved run, after a worker restart too. An approved call runs; a denied call never
 runs, is recorded as `denied_by_operator`, and the model is told the operator
-refused it. An approval covers one job, tool and set of arguments: the executor
-denies a call with other arguments as `denied_approval_required`.
+refused it. An approval covers one call: the resumed run hands the tool the approval
+id of its own request, and the executor denies the call as `denied_approval_required`
+unless that request is approved for this job, tool and arguments. Approving one call
+never lets through an identical call the operator denied.
+
+Each pause gets new requests. If the resumed run pauses again on a call id the
+provider used before, that call waits for a new decision under a new approval id, and
+the earlier decision stands.
 
 ## Schema migrations
 
@@ -188,7 +198,9 @@ denies a call with other arguments as `denied_approval_required`.
 [src/personal_agent/migrations](src/personal_agent/migrations), so it both creates a
 new database and upgrades an old one. Revision `0001` is the schema this project had
 before per-tool grants; `0002` adds `agent_grants` and the server-derived effect key;
-`0003` adds approvals; `0004` lets an effect of a plain task have no goal or revision.
+`0003` adds approvals; `0004` lets an effect of a plain task have no goal or revision;
+`0005` gives each pause its own approvals, so a provider call id is unique only
+within one pause.
 
 A database that already has Mote tables but no `alembic_version` table predates
 Alembic. `init` stamps it at `0001` and upgrades from there, and refuses with a clear
@@ -274,6 +286,7 @@ The reference actor validates the fixture; its scores are not model performance.
 ```sh
 make check
 make check-hud
+make check-formal   # TLA+ model of the approval flow; needs Java 11+
 # Real PostgreSQL and Docker, against an isolated test instance:
 TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/postgres make check-integration
 ```

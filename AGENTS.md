@@ -37,6 +37,7 @@ uv sync --locked                # development dependencies and local package
 make check                      # lint, formatting, types, conventions, unit tests, build
 make check-integration          # real PostgreSQL and Docker; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
+make check-formal               # TLA+ model of the approval flow (Java 11+), as CI runs it
 make docs-architecture          # regenerate diagrams with test PostgreSQL
 make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'

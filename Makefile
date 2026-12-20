@@ -1,4 +1,4 @@
-.PHONY: check check-integration check-hud format docs-architecture
+.PHONY: check check-integration check-hud check-formal format docs-architecture
 
 check:
 	uv run --locked ruff check .
@@ -16,6 +16,9 @@ check-integration:
 check-hud:
 	uv run --locked --extra eval mypy
 	HUD_TELEMETRY_ENABLED=0 HUD_CLI_ANALYTICS_ENABLED=0 uv run --locked --extra eval pytest -m hud --fail-on-skip --junitxml=test-results/hud.xml
+
+check-formal:
+	uv run --locked python formal/approval-flow/check.py --ci
 
 format:
 	uv run --locked ruff check --fix .

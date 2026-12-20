@@ -75,39 +75,41 @@ async def run_once(
 
 
 async def _pause(connection: AsyncConnection, job_id: str, paused: Paused) -> None:
+    """Save the run and one new approval per paused call, each under a UUID Mote makes.
+
+    Every pause gets new rows, even when the provider repeats a call id it used in an
+    earlier pause of this job: that earlier approval keeps its decision, and the new
+    call waits for its own. Nothing here updates an existing approval.
+    """
+    pause_id = str(uuid4())
     await connection.execute(
         update(jobs).where(jobs.c.id == job_id).values(status="waiting_approval", result=None)
     )
-    saved = insert(paused_runs).values(job_id=job_id, state=paused.state)
+    saved = insert(paused_runs).values(job_id=job_id, pause_id=pause_id, state=paused.state)
     await connection.execute(
         saved.on_conflict_do_update(
             index_elements=[paused_runs.c.job_id],
-            set_={"state": saved.excluded.state, "saved_at": func.now()},
+            set_={
+                "pause_id": saved.excluded.pause_id,
+                "state": saved.excluded.state,
+                "saved_at": func.now(),
+            },
         )
     )
-    requests = insert(approvals).values(
-        [
-            {
-                "id": str(uuid4()),
-                "job_id": job_id,
-                "call_id": call.call_id,
-                "tool": call.tool,
-                "arguments": call.arguments,
-                "arguments_hash": arguments_hash(call.arguments),
-                "decision": "pending",
-            }
-            for call in paused.calls
-        ]
-    )
     await connection.execute(
-        requests.on_conflict_do_update(
-            index_elements=[approvals.c.job_id, approvals.c.call_id],
-            set_={
-                "tool": requests.excluded.tool,
-                "arguments": requests.excluded.arguments,
-                "arguments_hash": requests.excluded.arguments_hash,
-                "decision": "pending",
-                "decided_at": None,
-            },
+        insert(approvals).values(
+            [
+                {
+                    "id": str(uuid4()),
+                    "job_id": job_id,
+                    "pause_id": pause_id,
+                    "call_id": call.call_id,
+                    "tool": call.tool,
+                    "arguments": call.arguments,
+                    "arguments_hash": arguments_hash(call.arguments),
+                    "decision": "pending",
+                }
+                for call in paused.calls
+            ]
         )
     )

@@ -86,8 +86,8 @@ for tools that require one, per-tool validation, the
 idempotency key, the meeting deadline, and (for notifications) quiet hours, in that
 order. A tool with no grant is denied `denied_permission`; a registered tool the host
 cannot run is denied `denied_unsupported_tool`; a call that requires approval and
-has no approved request for the same job, tool and arguments is denied
-`denied_approval_required`. Learned memory and event text cannot
+does not carry the approval id of its own approved request, for the same job, tool
+and arguments, is denied `denied_approval_required`. Learned memory and event text cannot
 change these grants.
 
 A plain task has no goal, revision or deadline, so the executor checks its job state,
@@ -135,7 +135,9 @@ holds briefs, the local notification outbox and registry tool effects, with the 
 and revision empty for a plain task's; `agent_action_attempts` records accepted, denied,
 suppressed, duplicate, timed-out, and read requests, each with the tool name and its
 arguments, and calls the operator denied as `denied_by_operator`. `agent_paused_runs`
-and `agent_approvals` hold a paused run's SDK state and the decision on each paused call.
+and `agent_approvals` hold a paused run's SDK state and the decision on each paused call,
+under a UUID Mote makes; each pause has its own `pause_id`, and the provider's call id
+is kept only to resume the run.
 
 The server derives effect identity from `(goal_id, revision, tool)`, and appends a
 hash of the arguments for a tool whose registry entry sets `dedupe = "arguments"`.

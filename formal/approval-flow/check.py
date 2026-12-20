@@ -6,11 +6,14 @@ as FALSE, so removing a check in the code shows up here as a counterexample.
 
     uv run python formal/approval-flow/check.py            # the real check
     uv run python formal/approval-flow/check.py --probe reused-call-ids
-    uv run python formal/approval-flow/check.py --probe database-check-alone
+    uv run python formal/approval-flow/check.py --probe old-design --probe reused-call-ids \
+        --expect-violation
+    uv run python formal/approval-flow/check.py --ci       # what CI runs
 
 Exit 0: every property holds. Exit 1: TLC found a violation (trace printed).
 Exit 2: the model no longer matches the code (a covered function is gone or moved),
 or the tool could not run. Exit 2 is a modelling problem, not a finding.
+With --expect-violation, exits 0 and 1 swap: the run must find a counterexample.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ COVERED_FILES = (
     "src/personal_agent/worker.py",
     "src/personal_agent/runtime.py",
     "src/personal_agent/store.py",
+    "src/personal_agent/models.py",
 )
 
 
@@ -60,6 +64,20 @@ def _function(path: Path, name: str) -> str:
 
 def _squash(text: str) -> str:
     return "".join(text.split())
+
+
+def _pause_keys_by_call_id(source: str) -> bool:
+    """worker._pause: does an upsert conflict on the approvals' call_id?"""
+    for node in ast.walk(ast.parse(source)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr.startswith("on_conflict")
+        ):
+            for keyword in node.keywords:
+                if keyword.arg == "index_elements" and "call_id" in ast.unparse(keyword.value):
+                    return True
+    return False
 
 
 def _pause_reopens_decided(source: str) -> bool:
@@ -83,6 +101,8 @@ def read_guards() -> dict[str, bool]:
     decide_approval = _squash(_function(control, "decide_approval"))
     decide = _squash(_function(control, "_decide"))
     decide_plain = _squash(_function(control, "_decide_plain"))
+    approved = _squash(_function(control, "_approved"))
+    paused_run = _squash(_function(PACKAGE / "store.py", "paused_run"))
     build_tools = _squash(_function(PACKAGE / "runtime.py", "build_tools"))
     run_once = _squash(_function(PACKAGE / "worker.py", "run_once"))
     pause = _function(PACKAGE / "worker.py", "_pause")
@@ -90,16 +110,25 @@ def read_guards() -> dict[str, bool]:
         "GuardDecideChecksPending": 'request["decision"]!="pending"' in decide_approval,
         "GuardDecideChecksWaiting": 'status!="waiting_approval"' in decide_approval,
         "GuardDecideLocksJob": ".where(jobs.c.id==job_id).with_for_update()" in decide_approval,
-        # Both _decide paths that run a tool, and the plain-task path.
-        "GuardExecChecksApproved": decide.count("await_approved(") >= 2
-        and "await_approved(" in decide_plain,
+        # Both _decide paths that run a tool, and the plain-task path, each passing
+        # the approval id the tool was handed.
+        "GuardExecChecksApproved": decide.count(
+            "await_approved(connection,job_id,spec,arguments,approval_id)"
+        )
+        >= 2
+        and "await_approved(connection,job_id,spec,arguments,approval_id)" in decide_plain,
+        "GuardExecChecksOwnApproval": "approvals.c.id==approval_id" in approved
+        and "ifapproval_idisNone:returnFalse" in approved,
         "GuardExecChecksRunning": 'status!="running"' in decide
         and 'status!="running"' in decide_plain,
         "GuardSdkPausesCall": "replace(tool,needs_approval=True)" in build_tools
         and 'approval.get(tool.name)=="always"' in build_tools,
         "GuardWorkerSkipsWaiting": 'jobs.c.status.in_(["queued","running"])' in run_once,
-        "GuardResumeHonorsDecisions": "ifapproved:start.approve(call)else:start.reject(call"
+        "GuardResumeHonorsDecisions": 'ifdecided.approved:approved[call.call_idor""]'
+        "=decided.approval_idstart.approve(call)else:start.reject(call"
         in _squash((PACKAGE / "runtime.py").read_text()),
+        "GuardResumeReadsThisPause": 'approvals.c.pause_id==saved["pause_id"]' in paused_run,
+        "PauseKeysByCallId": _pause_keys_by_call_id(pause),
         "PauseReopensDecided": _pause_reopens_decided(pause),
     }
 
@@ -110,7 +139,26 @@ PROBES = {
     # Resume runs every saved call, so only the database check in control._approved
     # stands between a denied call and its tool.
     "database-check-alone": {"GuardResumeHonorsDecisions": False},
+    # The design before MOT-33 (main at 879c6f5): one row per (job_id, call_id), reset
+    # to pending on conflict, read for every pause, and _approved matching any approved
+    # row with the same tool and arguments.
+    "old-design": {
+        "PauseKeysByCallId": True,
+        "PauseReopensDecided": True,
+        "GuardResumeReadsThisPause": False,
+        "GuardExecChecksOwnApproval": False,
+    },
+    # paused_run reads the decisions of every pause of the job, not just the saved one.
+    "resume-reads-all-pauses": {"GuardResumeReadsThisPause": False},
 }
+
+# What `--ci` runs: the real check must pass, and each of these must fail, so the
+# model is shown to catch the weak spots MOT-33 fixed and the guard that fixes them.
+EXPECTED_VIOLATIONS = (
+    ("old-design", "reused-call-ids"),
+    ("old-design", "database-check-alone"),
+    ("resume-reads-all-pauses", "reused-call-ids"),
+)
 
 
 PROPERTIES = (
@@ -129,8 +177,9 @@ def write_config(
         "SPECIFICATION Spec",
         "CONSTANTS",
         "    Workers = {w1, w2}",
-        "    Calls = {c1, c2, c3}",
+        "    Calls = {1, 2, 3}",
         "    Args = {a1, a2}",
+        "    MaxRequests = 4",
         "    MaxFaults = 3",
         "    NoWorker = NoWorker",
         *(f"    {name} = {'TRUE' if value else 'FALSE'}" for name, value in constants.items()),
@@ -211,9 +260,41 @@ def changed_since_sync() -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
+def check(jar: Path, guards: dict[str, bool], probes: list[str], keep: Path | None) -> int:
+    constants = {**guards, "AssumeFreshCallIds": True}
+    for probe in probes:
+        constants.update(PROBES[probe])
+
+    # The model must reach the cases it claims to check, or a pass means nothing.
+    for witness in WITNESSES:
+        if f"Invariant {witness} is violated" not in run_tlc(jar, constants, (witness,), False):
+            print(f"\nMODEL DRIFT: {witness} held, so the model never reaches that case.")
+            return 2
+
+    output = run_tlc(jar, constants, PROPERTIES, True, keep)
+    print("\n".join(line for line in output.splitlines() if not line.startswith("Picked up")))
+    if PASSED in output:
+        return 0
+    if "is violated" in output or "Deadlock reached" in output:
+        return 1
+    return 2
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--probe", choices=sorted(PROBES), help="check under a changed assumption")
+    parser.add_argument(
+        "--probe",
+        action="append",
+        default=[],
+        choices=sorted(PROBES),
+        help="check under a changed assumption or design; repeat to combine",
+    )
+    parser.add_argument(
+        "--expect-violation", action="store_true", help="succeed only if TLC finds one"
+    )
+    parser.add_argument(
+        "--ci", action="store_true", help="the real check, then every expected violation"
+    )
     parser.add_argument("--keep", type=Path, help="copy the spec, config and TLC output here")
     args = parser.parse_args()
 
@@ -229,28 +310,33 @@ def main() -> int:
 
     print("Guards read from the code:")
     for name, present in guards.items():
-        print(f"  {name:28} {'present' if present else 'MISSING'}")
+        # Pause* describe the shape of _pause rather than a check, so neither is a fault.
+        shown = ("yes" if present else "no") if name.startswith("Pause") else None
+        print(f"  {name:28} {shown or ('present' if present else 'MISSING')}")
     changed = changed_since_sync()
     if changed:
         print(f"\nCovered files changed since sync commit {SYNC_COMMIT}: {', '.join(changed)}")
         print("Re-read them against ApprovalFlow.tla before trusting a pass.")
 
-    constants = {**guards, "AssumeFreshCallIds": True, **PROBES.get(args.probe or "", {})}
+    if not args.ci:
+        print()
+        result = check(jar, guards, args.probe, args.keep)
+        if args.expect_violation and result in (0, 1):
+            return 1 - result
+        return result
 
-    # The model must reach the cases it claims to check, or a pass means nothing.
-    for witness in WITNESSES:
-        if f"Invariant {witness} is violated" not in run_tlc(jar, constants, (witness,), False):
-            print(f"\nMODEL DRIFT: {witness} held, so the model never reaches that case.")
+    print("\n== The code as it is: every property must hold")
+    if (result := check(jar, guards, [], args.keep)) != 0:
+        return result
+    for probes in EXPECTED_VIOLATIONS:
+        print(f"\n== Probes {' + '.join(probes)}: TLC must find a violation")
+        result = check(jar, guards, list(probes), None)
+        if result == 0:
+            print(f"\nEXPECTED A VIOLATION under {' + '.join(probes)}; the model missed it.")
+            return 1
+        if result == 2:
             return 2
-
-    output = run_tlc(jar, constants, PROPERTIES, True, args.keep)
-    print()
-    print("\n".join(line for line in output.splitlines() if not line.startswith("Picked up")))
-    if PASSED in output:
-        return 0
-    if "is violated" in output or "Deadlock reached" in output:
-        return 1
-    return 2
+    return 0
 
 
 if __name__ == "__main__":

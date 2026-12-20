@@ -21,9 +21,12 @@ effect; it reads the spec's `grant`, `approval` and `dedupe` and audits every ca
 reads included. A declared effect is still a record of policy, not enforcement.
 A tool with `approval = "always"`, built-in, MCP proxy or host CLI, gets the SDK's
 `needs_approval`, so the runner returns `Paused` and the worker stores the run state
-and one `agent_approvals` row per call. The executor separately requires an approved
-row matching the job, tool and argument hash, so a resumed or repeated call cannot
-reuse an approval for other arguments.
+and one new `agent_approvals` row per call, keyed by a UUID Mote makes and tagged with
+a new `pause_id`; the provider's call id is a reference, unique only within a pause.
+On resume the runtime hands each approved call's tool its approval id, and the
+executor requires that row to be approved for the job, tool and argument hash, so
+neither another call's approval nor a reused call id lets a call through. The
+`verify-approval-flow` skill model-checks this flow; run it when you change it.
 Changing a tool's name, description, or schema changes what the model sees, so update
 the golden snapshot in `tests/test_tools.py` deliberately.
 

@@ -235,11 +235,16 @@ class SandboxRunner:
                 )
             # Record the container identity before work so a restarted worker can reconnect.
             save_state(state_path, sandbox.state)
+            # Filled on resume: the provider's call id of each approved call, mapped to the
+            # approval Mote made for it, which the tool hands to control.invoke_tool.
+            approved: dict[str, str] = {}
             agent = SandboxAgent(
                 name="Personal assistant",
                 model=self.settings.model,
                 output_type=self.output_type,
-                tools=await build_tools(self.tools, self.engine, job["id"], remote),
+                tools=await build_tools(
+                    self.tools, self.engine, job["id"], remote, approved=approved
+                ),
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
                     "Use persistent memory for user preferences and lessons. "
@@ -270,10 +275,11 @@ class SandboxRunner:
             if paused is not None:
                 start = await RunState.from_string(agent, paused.state)
                 for call in start.get_interruptions():
-                    approved = paused.approved_by_call_id.get(call.call_id or "")
-                    if approved is None:
+                    decided = paused.decided_by_call_id.get(call.call_id or "")
+                    if decided is None:
                         raise ValueError(f"No operator decision for call {call.call_id}")
-                    if approved:
+                    if decided.approved:
+                        approved[call.call_id or ""] = decided.approval_id
                         start.approve(call)
                     else:
                         start.reject(call, rejection_message="The operator denied this call.")
@@ -407,10 +413,12 @@ def audited_tool(
     execute: control.Executor,
     validate: control.Validator | None = None,
     strict: bool = False,
+    approved: Mapping[str, str] | None = None,
 ) -> FunctionTool:
     """Expose one host-run tool through `control.invoke_tool`, granted and audited."""
 
     async def on_invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
+        approval_id = (approved or {}).get(context.tool_call_id)
         try:
             parsed = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
@@ -418,10 +426,22 @@ def audited_tool(
         if not isinstance(parsed, dict):
             # Malformed arguments are the model's to fix; they run nothing but are audited.
             return await control.invoke_tool(
-                engine, job_id, spec, {"raw": raw}, executor=execute, malformed=True
+                engine,
+                job_id,
+                spec,
+                {"raw": raw},
+                executor=execute,
+                malformed=True,
+                approval_id=approval_id,
             )
         return await control.invoke_tool(
-            engine, job_id, spec, parsed, executor=execute, validate=validate
+            engine,
+            job_id,
+            spec,
+            parsed,
+            executor=execute,
+            validate=validate,
+            approval_id=approval_id,
         )
 
     return FunctionTool(
@@ -434,7 +454,11 @@ def audited_tool(
 
 
 def proxy_tool(
-    engine: AsyncEngine, job_id: str, spec: ToolSpec, remote: RemoteTool
+    engine: AsyncEngine,
+    job_id: str,
+    spec: ToolSpec,
+    remote: RemoteTool,
+    approved: Mapping[str, str] | None = None,
 ) -> FunctionTool:
     """Expose one MCP tool through `control.invoke_tool`, so it is granted and audited."""
 
@@ -452,11 +476,16 @@ def proxy_tool(
         # The schema is the server's, so it need not meet the stricter provider rules.
         schema=remote.schema,
         execute=execute,
+        approved=approved,
     )
 
 
 def host_cli_tool(
-    engine: AsyncEngine, job_id: str, spec: ToolSpec, command: HostCommand
+    engine: AsyncEngine,
+    job_id: str,
+    spec: ToolSpec,
+    command: HostCommand,
+    approved: Mapping[str, str] | None = None,
 ) -> FunctionTool:
     """Expose one host CLI through `control.invoke_tool`, with its own allow list."""
 
@@ -475,6 +504,7 @@ def host_cli_tool(
         execute=execute,
         validate=validate,
         strict=True,
+        approved=approved,
     )
 
 
@@ -483,11 +513,15 @@ async def build_tools(
     engine: AsyncEngine,
     job_id: str,
     remote: Mapping[str, RemoteTool] | None = None,
+    *,
+    approved: Mapping[str, str] | None = None,
 ) -> list[Tool]:
     """Give the agent the built-in tools, MCP proxies and host CLIs for this job.
 
     A plain task, a job bound to no goal, gets the MCP proxies and host CLIs but not
     the built-ins, which read and write goal state. Grants still decide every call.
+    `approved` maps the provider's call id of each call the operator approved to the
+    approval id Mote made for it; a tool passes that id to `control.invoke_tool`.
     """
     connected = remote or {}
     specs = {spec.name: spec for spec in registry.specs if spec.kind == "builtin"}
@@ -496,9 +530,12 @@ async def build_tools(
     runnable = [spec for spec in registry.specs if spec.name in commands]
     if specs and await control.read_goal(engine, job_id) is None:
         specs = {}
-    tools: list[Tool] = await event_tools(engine, job_id, specs) if specs else []
-    tools += [proxy_tool(engine, job_id, spec, connected[spec.name]) for spec in proxies]
-    tools += [host_cli_tool(engine, job_id, spec, commands[spec.name]) for spec in runnable]
+    approvals = approved if approved is not None else {}
+    tools: list[Tool] = await event_tools(engine, job_id, specs, approvals) if specs else []
+    tools += [proxy_tool(engine, job_id, spec, connected[spec.name], approvals) for spec in proxies]
+    tools += [
+        host_cli_tool(engine, job_id, spec, commands[spec.name], approvals) for spec in runnable
+    ]
     # A tool that needs the operator pauses the run before the call, whatever its kind,
     # so the SDK never invokes it until an approval is recorded for these arguments.
     approval = {spec.name: spec.approval for spec in registry.specs}
@@ -511,29 +548,40 @@ async def build_tools(
 
 
 async def event_tools(
-    engine: AsyncEngine, job_id: str, specs: Mapping[str, ToolSpec]
+    engine: AsyncEngine,
+    job_id: str,
+    specs: Mapping[str, ToolSpec],
+    approved: Mapping[str, str] | None = None,
 ) -> list[Tool]:
     """Bind authority on the host; the model cannot supply identity, time, or grants.
 
     `build_tools` has already checked that the job is bound to a goal.
     """
 
+    async def invoke(
+        context: ToolContext[Any], name: str, arguments: dict[str, object]
+    ) -> dict[str, object]:
+        approval_id = (approved or {}).get(context.tool_call_id)
+        return await control.invoke_tool(
+            engine, job_id, specs[name], arguments, approval_id=approval_id
+        )
+
     @function_tool(failure_error_function=None)
-    async def read_goal() -> dict[str, object]:
+    async def read_goal(context: ToolContext[Any]) -> dict[str, object]:
         """Read authoritative goal, meeting revision, permissions, and completed effects."""
-        return await control.invoke_tool(engine, job_id, specs["read_goal"], {})
+        return await invoke(context, "read_goal", {})
 
     @function_tool(failure_error_function=None)
-    async def save_brief(text: str) -> dict[str, object]:
+    async def save_brief(context: ToolContext[Any], text: str) -> dict[str, object]:
         """Save a local brief. Use each requested heading on its own line. First write wins."""
-        return await control.invoke_tool(engine, job_id, specs["save_brief"], {"text": text})
+        return await invoke(context, "save_brief", {"text": text})
 
     @function_tool(failure_error_function=None)
-    async def notify(text: str) -> dict[str, object]:
+    async def notify(context: ToolContext[Any], text: str) -> dict[str, object]:
         """Add one local notification after saving the brief, subject to permission and quiet hours.
 
         This creates a database outbox entry; it does not send email or chat messages.
         """
-        return await control.invoke_tool(engine, job_id, specs["notify"], {"text": text})
+        return await invoke(context, "notify", {"text": text})
 
     return [tool for tool in (read_goal, save_brief, notify) if tool.name in specs]
