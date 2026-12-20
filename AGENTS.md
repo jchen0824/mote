@@ -80,6 +80,7 @@ the models and the revisions disagree.
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
 | Review, merge, and live-check dependency updates | [.agents/skills/dependency-update/SKILL.md](.agents/skills/dependency-update/SKILL.md) |
 | Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
+| Model-check the operator approval flow (TLA+) | [.agents/skills/verify-approval-flow/SKILL.md](.agents/skills/verify-approval-flow/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## pstack
