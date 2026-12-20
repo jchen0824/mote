@@ -152,14 +152,29 @@ PROBES = {
     "resume-reads-all-pauses": {"GuardResumeReadsThisPause": False},
 }
 
-# What `--ci` runs: the real check must pass, and each of these must fail, so the
-# model is shown to catch the weak spots MOT-33 fixed and the guard that fixes them.
+# What `--ci` runs: the real check, then these probes, which must pass on the current
+# code (a repeated call id never reopens a denial or runs on another approval), then
+# the expected violations, which must fail, so the model is shown to catch the weak
+# spots MOT-33 fixed and the guard that fixes them.
+MUST_PASS = (("reused-call-ids",), ("database-check-alone",))
 EXPECTED_VIOLATIONS = (
     ("old-design", "reused-call-ids"),
     ("old-design", "database-check-alone"),
     ("resume-reads-all-pauses", "reused-call-ids"),
 )
 
+
+# The bounds of the real check. A repeated call id multiplies the states, so runs that
+# allow one use SMALL_BOUNDS: one worker and two call ids, still enough to deny a call,
+# pause again on its id and resume.
+BOUNDS = {
+    "Workers": "{w1, w2}",
+    "Calls": "{1, 2, 3}",
+    "Args": "{a1, a2}",
+    "MaxRequests": "4",
+    "MaxFaults": "3",
+}
+SMALL_BOUNDS = {"Workers": "{w1, w2}", "Calls": "{1, 2}", "MaxRequests": "3", "MaxFaults": "2"}
 
 PROPERTIES = (
     "NoToolRunsBeforeItsApproval",
@@ -171,16 +186,16 @@ WITNESSES = ("Witness_NoToolEverRuns", "Witness_NoDenialEverResumes")
 
 
 def write_config(
-    path: Path, constants: dict[str, bool], invariants: tuple[str, ...], temporal: bool
+    path: Path,
+    constants: dict[str, bool],
+    invariants: tuple[str, ...],
+    temporal: bool,
+    bounds: dict[str, str] | None = None,
 ) -> None:
     lines = [
         "SPECIFICATION Spec",
         "CONSTANTS",
-        "    Workers = {w1, w2}",
-        "    Calls = {1, 2, 3}",
-        "    Args = {a1, a2}",
-        "    MaxRequests = 4",
-        "    MaxFaults = 3",
+        *(f"    {name} = {value}" for name, value in {**BOUNDS, **(bounds or {})}.items()),
         "    NoWorker = NoWorker",
         *(f"    {name} = {'TRUE' if value else 'FALSE'}" for name, value in constants.items()),
         "INVARIANTS",
@@ -198,11 +213,12 @@ def run_tlc(
     invariants: tuple[str, ...],
     temporal: bool,
     keep: Path | None = None,
+    bounds: dict[str, str] | None = None,
 ) -> str:
     with tempfile.TemporaryDirectory() as scratch:
         work = Path(scratch)
         shutil.copy(HERE / "ApprovalFlow.tla", work)
-        write_config(work / "ApprovalFlow.cfg", constants, invariants, temporal)
+        write_config(work / "ApprovalFlow.cfg", constants, invariants, temporal, bounds)
         run = subprocess.run(
             [
                 "java",
@@ -260,18 +276,27 @@ def changed_since_sync() -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
-def check(jar: Path, guards: dict[str, bool], probes: list[str], keep: Path | None) -> int:
+def check(
+    jar: Path,
+    guards: dict[str, bool],
+    probes: list[str],
+    keep: Path | None,
+    bounds: dict[str, str] | None = None,
+) -> int:
     constants = {**guards, "AssumeFreshCallIds": True}
     for probe in probes:
         constants.update(PROBES[probe])
+    if bounds is None and not constants["AssumeFreshCallIds"]:
+        bounds = SMALL_BOUNDS
 
     # The model must reach the cases it claims to check, or a pass means nothing.
     for witness in WITNESSES:
-        if f"Invariant {witness} is violated" not in run_tlc(jar, constants, (witness,), False):
+        witnessed = run_tlc(jar, constants, (witness,), False, None, bounds)
+        if f"Invariant {witness} is violated" not in witnessed:
             print(f"\nMODEL DRIFT: {witness} held, so the model never reaches that case.")
             return 2
 
-    output = run_tlc(jar, constants, PROPERTIES, True, keep)
+    output = run_tlc(jar, constants, PROPERTIES, True, keep, bounds)
     print("\n".join(line for line in output.splitlines() if not line.startswith("Picked up")))
     if PASSED in output:
         return 0
@@ -328,6 +353,10 @@ def main() -> int:
     print("\n== The code as it is: every property must hold")
     if (result := check(jar, guards, [], args.keep)) != 0:
         return result
+    for probes in MUST_PASS:
+        print(f"\n== Probes {' + '.join(probes)}: every property must still hold")
+        if (result := check(jar, guards, list(probes), None)) != 0:
+            return result
     for probes in EXPECTED_VIOLATIONS:
         print(f"\n== Probes {' + '.join(probes)}: TLC must find a violation")
         result = check(jar, guards, list(probes), None)

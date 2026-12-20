@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
+from agents.tool_context import ToolContext
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control, runtime
@@ -196,6 +197,45 @@ def test_a_repeated_call_id_gets_a_new_approval_and_the_denial_stands(database):
                 return "saved"
 
             assert await run_once(engine, saves) == "completed"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_a_resumed_tool_uses_its_approval_once(database):
+    """The SDK keeps a call id approved for the rest of the run; Mote does not."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            await setup(engine)
+
+            async def pause(job):
+                return paused(("call_1", BRIEF))
+
+            assert await run_once(engine, pause) == "waiting_approval"
+            [request] = await control.list_approvals(engine)
+            await control.decide_approval(engine, request["id"], approve=True)
+
+            async def resume(job):
+                approved = {"call_1": request["id"]}
+                tools = await runtime.build_tools(GUARDED, engine, job["id"], approved=approved)
+                save_brief = next(tool for tool in tools if tool.name == "save_brief")
+                raw = json.dumps({"text": BRIEF})
+                context = ToolContext(
+                    context=None, tool_name="save_brief", tool_call_id="call_1", tool_arguments=raw
+                )
+                first = await save_brief.on_invoke_tool(context, raw)
+                repeat = await save_brief.on_invoke_tool(context, raw)
+                assert (first["outcome"], repeat["outcome"]) == (
+                    "accepted",
+                    "denied_approval_required",
+                )
+                return "saved"
+
+            assert await run_once(engine, resume) == "completed"
         finally:
             await engine.dispose()
 

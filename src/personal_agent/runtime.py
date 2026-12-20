@@ -3,7 +3,7 @@ import json
 import os
 import shlex
 import signal
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, MutableMapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -403,6 +403,18 @@ def cli_description(command: HostCommand) -> str:
     )
 
 
+def take_approval(
+    approved: MutableMapping[str, str] | None, context: ToolContext[Any]
+) -> str | None:
+    """Hand a resumed call its approval id once.
+
+    The SDK treats a call id it approved as approved for the rest of the run, so a
+    provider that repeats the id would run again without pausing. Taking the id out
+    on first use leaves a repeat with none, and the executor refuses it.
+    """
+    return approved.pop(context.tool_call_id, None) if approved is not None else None
+
+
 def audited_tool(
     engine: AsyncEngine,
     job_id: str,
@@ -413,12 +425,12 @@ def audited_tool(
     execute: control.Executor,
     validate: control.Validator | None = None,
     strict: bool = False,
-    approved: Mapping[str, str] | None = None,
+    approved: MutableMapping[str, str] | None = None,
 ) -> FunctionTool:
     """Expose one host-run tool through `control.invoke_tool`, granted and audited."""
 
     async def on_invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
-        approval_id = (approved or {}).get(context.tool_call_id)
+        approval_id = take_approval(approved, context)
         try:
             parsed = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
@@ -458,7 +470,7 @@ def proxy_tool(
     job_id: str,
     spec: ToolSpec,
     remote: RemoteTool,
-    approved: Mapping[str, str] | None = None,
+    approved: MutableMapping[str, str] | None = None,
 ) -> FunctionTool:
     """Expose one MCP tool through `control.invoke_tool`, so it is granted and audited."""
 
@@ -485,7 +497,7 @@ def host_cli_tool(
     job_id: str,
     spec: ToolSpec,
     command: HostCommand,
-    approved: Mapping[str, str] | None = None,
+    approved: MutableMapping[str, str] | None = None,
 ) -> FunctionTool:
     """Expose one host CLI through `control.invoke_tool`, with its own allow list."""
 
@@ -514,7 +526,7 @@ async def build_tools(
     job_id: str,
     remote: Mapping[str, RemoteTool] | None = None,
     *,
-    approved: Mapping[str, str] | None = None,
+    approved: MutableMapping[str, str] | None = None,
 ) -> list[Tool]:
     """Give the agent the built-in tools, MCP proxies and host CLIs for this job.
 
@@ -551,7 +563,7 @@ async def event_tools(
     engine: AsyncEngine,
     job_id: str,
     specs: Mapping[str, ToolSpec],
-    approved: Mapping[str, str] | None = None,
+    approved: MutableMapping[str, str] | None = None,
 ) -> list[Tool]:
     """Bind authority on the host; the model cannot supply identity, time, or grants.
 
@@ -561,7 +573,7 @@ async def event_tools(
     async def invoke(
         context: ToolContext[Any], name: str, arguments: dict[str, object]
     ) -> dict[str, object]:
-        approval_id = (approved or {}).get(context.tool_call_id)
+        approval_id = take_approval(approved, context)
         return await control.invoke_tool(
             engine, job_id, specs[name], arguments, approval_id=approval_id
         )

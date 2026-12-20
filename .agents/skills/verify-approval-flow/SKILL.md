@@ -35,11 +35,12 @@ make check-formal                                   # what CI's formal job runs 
 
 It needs Java 11 or newer. The first run downloads TLC `v1.7.4` (`tla2tools.jar`) into
 `~/.cache/mote-formal/` and checks its pinned SHA-256. A run takes about 15 seconds;
-`--ci` takes about 30.
+`--ci` takes about a minute.
 
-`--ci` runs the real check, then each probe set in `EXPECTED_VIOLATIONS` with
-`--expect-violation`: those runs must find a counterexample, which shows the model
-still catches the weak spots MOT-33 fixed. `--probe` can be repeated to combine
+`--ci` runs the real check, then the probes in `MUST_PASS` (a repeated call id, and
+resume running every saved call), which must still pass on the current code, then each
+probe set in `EXPECTED_VIOLATIONS`, which must find a counterexample: that shows the
+model still catches the weak spots MOT-33 fixed. `--probe` can be repeated to combine
 probes.
 
 It first prints each guard it read from the source (`present` or `MISSING`), then
@@ -75,7 +76,7 @@ say why in its comment. Never weaken a property to make a run pass.
 | --- | --- |
 | `WorkerStartsJob`, `Candidates` | `worker.run_once` (lock, pick `queued`/`running`, mark `running`) and `runtime` resume from `store.paused_run`, which raises `ValueError` on a saved call with no decision, approves a call and records its approval id in `approved`, or rejects it |
 | `ModelCallsApprovalTool` | the model's tool call; `runtime.build_tools` sets `needs_approval=True` for `approval = "always"`; `models.Paused` refuses a call id twice in one pause (a failed run, `RunRaises`) |
-| `SdkInvokesTool`, `ToolAllowed` | the tool looks up `approved[context.tool_call_id]` and calls `control.invoke_tool(..., approval_id=...)` → `_decide` / `_decide_plain` → `_approved` and the `status != "running"` check, on a pooled connection |
+| `SdkInvokesTool`, `ToolAllowed` | the tool takes `approved[context.tool_call_id]` once (`take_approval`) and calls `control.invoke_tool(..., approval_id=...)` → `_decide` / `_decide_plain` → `_approved` and the `status != "running"` check, on a pooled connection |
 | `WorkerSavesPause` | `worker._pause`: a new `pause_id` on the saved run and new rows with new UUIDs (`PauseKeysByCallId` FALSE); the old code upserted on `(job_id, call_id)` |
 | `WorkerCompletes`, `RunRaises` | the end of `worker.run_once` |
 | `WorkerDies`, `SessionLost`, `OrphanedRunEnds` | a crashed worker, and AGENTS.md's "a database disconnect can release ownership before execution stops" |
@@ -99,12 +100,20 @@ say why in its comment. Never weaken a property to make a run pass.
 
 ## Bounds and assumptions
 
-Checked exhaustively for one job, two workers, three call ids, two argument values, up
-to four approval rows and up to three faults. The real check assumes the model never
-repeats a call id within one job (`AssumeFreshCallIds`); the `reused-call-ids` probe
-drops that and still passes. It assumes the Agents SDK runs an approved interruption
-once and never a rejected one, and that `context.tool_call_id` is the interruption's
-call id.
+The real check is exhaustive for one job, two workers, three call ids, two argument
+values, up to four approval rows and up to three faults (`BOUNDS` in `check.py`), and
+assumes the model never repeats a call id within one job (`AssumeFreshCallIds`). A run
+that drops that assumption, such as `reused-call-ids`, uses `SMALL_BOUNDS` (two call
+ids, three approval rows, two faults), because repeats multiply the states past what a
+CI run can hold.
+
+It assumes the Agents SDK runs an approved interruption once and never a rejected one,
+and that `context.tool_call_id` is the interruption's call id. The SDK also treats an
+approved call id as approved for the rest of that run, so a repeated id would not
+pause; `runtime.take_approval` hands each approval id out once, so such a repeat
+reaches `_approved` with no id and is refused. The model does not include that path
+(`ModelCallsApprovalTool` always pauses); `test_a_resumed_tool_uses_its_approval_once`
+covers it.
 
 Not covered: several jobs, the read-only built-in path (it checks approval but not job
 status), effect deduplication, at-least-once repeats of an approved call, goal pauses,
@@ -128,7 +137,7 @@ SDK honours a rejection. The `old-design` probe sets the shape of that code back
   pause's approval. `NoToolRunsBeforeItsApproval` fails.
 
 On the current code, `--probe reused-call-ids` and `--probe database-check-alone` each
-pass.
+pass, and `--ci` requires that.
 
 ## Keep it in step
 
