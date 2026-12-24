@@ -54,6 +54,7 @@ def report(policy, seed, *, reward=1.0, status="completed", error=None, name="qu
         "policy": policy,
         "seed": seed,
         "status": status,
+        "limits": {"max_wakes": 8},
         "model_usage": None,
         "result": {"metrics": metrics, "wakes": [{}], "elapsed_seconds": 1.0, "error": error},
     }
@@ -96,8 +97,18 @@ def test_planned_wakes_match_what_the_driver_runs():
 
 
 def test_winnable_marks_arms_the_fixture_decides():
-    assert [winnable(scenario(3), p) for p in POLICIES] == [False, False, True]
-    assert all(winnable(scenario(3, "quiet-week"), p) for p in POLICIES)
+    assert [winnable(scenario(3), p, 8) for p in POLICIES] == [False, False, True]
+    assert all(winnable(scenario(3, "quiet-week"), p, 8) for p in POLICIES)
+
+
+def test_a_wake_limit_that_ends_every_episode_early_is_not_scored_as_the_model(tmp_path):
+    # Event-driven needs 5 wakes here; at 4 it sees the final meeting but never completes.
+    assert winnable(scenario(), "event-driven", 5)
+    assert not winnable(scenario(), "event-driven", 4)
+    assert run(tmp_path, "--scenario", "meeting-moved", "--trials", "1", "--max-wakes", "4") == 1
+    summary = json.loads((only_run(tmp_path) / "summary.json").read_text())
+    assert [arm["winnable_trials"] for arm in summary["arms"]] == [0, 0, 0]
+    assert not any(c["both_winnable"] for c in summary["comparisons"])
 
 
 def test_wilson_and_newcombe_match_published_values():
@@ -123,6 +134,7 @@ def test_incomplete_trials_stay_in_the_denominator_with_their_cause():
             "scenario": "quiet-week",
             "policy": "event-driven",
             "seed": 2,
+            "limits": {"max_wakes": 8},
             "status": "failed",
             "error": "RuntimeError",
         },

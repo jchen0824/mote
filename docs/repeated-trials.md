@@ -44,7 +44,8 @@ bad key or a stopped Docker daemon does not use up the whole plan.
   `meeting-moved` the meeting moves at hour 49 to hour 51. Reactive last wakes at 24, and
   scheduled wakes at 48 and 72, so neither can win. Their zero describes the fixture, and
   repeating those arms cannot change it. They still measure interruptions and forbidden
-  attempts.
+  attempts. A `--max-wakes` below a policy's wake count also makes the reward impossible,
+  because the episode never completes.
 - **Harm rates** give the share of graded trials with at least one unnecessary
   notification, forbidden attempt and so on. A trial that failed part way had fewer
   chances to do harm, so read these next to the number of incomplete trials.

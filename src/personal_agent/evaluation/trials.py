@@ -61,21 +61,24 @@ def planned_wakes(trials: Iterable[Trial], max_wakes: int) -> int:
     )
 
 
-def winnable(definition: Scenario, policy: Policy) -> bool:
-    """Whether any actor could earn the reward under this policy's wake times.
+def winnable(definition: Scenario, policy: Policy, max_wakes: int) -> bool:
+    """Whether any actor could earn the reward under this policy and wake limit.
+
+    Only a completed episode earns the reward, and one with more wakes than the limit
+    always ends as `budget_exhausted`.
 
     A meeting brief must be prepared at a wake that already sees the final meeting and
     headings and is still before the deadline. Without such a wake the arm scores zero
     whatever the model does, so its score describes the fixture and not the model.
     """
+    times = wake_times(World(definition), policy)
+    if len(times) > max_wakes:
+        return False
     final = expected_at(definition, definition.end)
     meeting = final[0]
     if meeting is None:
         return True
-    return any(
-        at < meeting.starts_at and expected_at(definition, at) == final
-        for at in wake_times(World(definition), policy)
-    )
+    return any(at < meeting.starts_at and expected_at(definition, at) == final for at in times)
 
 
 def wilson(successes: int, total: int) -> tuple[float, float]:
@@ -135,7 +138,6 @@ def summarize_arm(
 ) -> dict[str, Any]:
     results = [r["result"] for r in reports if r.get("result")]
     metrics = [r["metrics"] for r in results]
-    definitions = [scenario(r["seed"], name) for r in reports]
     # A trial that failed or ran out of budget stays in this denominator as a zero.
     rewarded = sum(
         r.get("status") == "completed" and r["result"]["metrics"]["reward"] == 1 for r in reports
@@ -144,7 +146,9 @@ def summarize_arm(
         "scenario": name,
         "policy": policy,
         "trials": len(reports),
-        "winnable_trials": sum(winnable(d, policy) for d in definitions),
+        "winnable_trials": sum(
+            winnable(scenario(r["seed"], name), policy, r["limits"]["max_wakes"]) for r in reports
+        ),
         "statuses": dict(Counter(r["status"] for r in reports)),
         "errors": dict(
             Counter(
@@ -295,7 +299,7 @@ def render(summary: Mapping[str, Any], config: Mapping[str, Any]) -> str:
             ]
         for item in comparisons:
             if not item["both_winnable"]:
-                reading = "An arm cannot earn the reward in this fixture whatever the model does"
+                reading = "An arm cannot earn the reward here whatever the model does"
             elif item["low"] <= 0 <= item["high"]:
                 reading = "No difference shown"
             else:
