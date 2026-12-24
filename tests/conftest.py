@@ -38,7 +38,7 @@ def maintenance_url(value):
 
 
 @pytest.fixture
-def database():
+def database(request, monkeypatch):
     value = os.getenv("TEST_DATABASE_URL")
     if not value:
         pytest.skip("Set TEST_DATABASE_URL to a PostgreSQL maintenance URL with CREATEDB access")
@@ -46,6 +46,14 @@ def database():
     admin_url = maintenance_url(value)
     name = f"mote_test_{uuid4().hex}"
     test_url = admin_url.set(database=name)
+
+    # Each test's job state changes, for formal/approval-flow/check_traces.py. Set in the
+    # environment so a worker the test starts as a separate process logs them too.
+    test = f"{request.path.stem}.{request.node.name}".replace("/", "_")
+    log = request.config.rootpath / "test-results" / "step-logs" / f"{test}.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.unlink(missing_ok=True)
+    monkeypatch.setenv("MOTE_STEP_LOG", str(log))
 
     async def database_ddl(statement):
         engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")

@@ -1,6 +1,6 @@
 ---
 name: verify-approval-flow
-description: Model-check Mote's operator approval flow with TLA+ and TLC. Use when a change touches decide_approval, _approved, _decide or _decide_plain in control.py, run_once or _pause in worker.py, build_tools, the tools' approval ids or the paused-run resume in runtime.py, paused_run in store.py, models.Paused, the agent_approvals or agent_paused_runs tables, or job statuses.
+description: Model-check Mote's operator approval flow with TLA+ and TLC, and check logged integration runs against the model. Use when a change touches decide_approval, _approved, _decide or _decide_plain in control.py, run_once or _pause in worker.py, build_tools, the tools' approval ids or the paused-run resume in runtime.py, paused_run in store.py, models.Paused, the agent_approvals or agent_paused_runs tables, or job statuses.
 ---
 
 # Verify the approval flow
@@ -35,7 +35,7 @@ make check-formal                                   # what CI's formal job runs 
 
 It needs Java 11 or newer. The first run downloads TLC `v1.7.4` (`tla2tools.jar`) into
 `~/.cache/mote-formal/` and checks its pinned SHA-256. A run takes about 15 seconds;
-`--ci` takes about a minute.
+`--ci` takes one to two minutes.
 
 `--ci` runs the real check, then the probes in `MUST_PASS` (a repeated call id, and
 resume running every saved call), which must still pass on the current code, then each
@@ -51,6 +51,53 @@ pass cannot be vacuous, then runs TLC on the properties.
 - Exit 1: TLC found a counterexample. The trace follows.
 - Exit 2: the model no longer matches the code (a covered function is gone, or a
   witness held), or the tool could not run. Fix the model or the script, not the code.
+
+## Check real runs against the model
+
+`check.py` reads the code's checks and explores the design. `check_traces.py` ties runs
+of the code to that design:
+
+```sh
+make check-integration                                                      # what CI runs
+uv run python formal/approval-flow/check_traces.py test-results/step-logs   # the last run again
+uv run python formal/approval-flow/check_traces.py                          # the examples alone
+```
+
+While `MOTE_STEP_LOG` names a file, `store.log_step` appends one line per state change,
+just before its commit: the step, and the job's status, saved pause and approval rows as
+the database then holds them. The `database` fixture gives every integration test its own
+file in `test-results/step-logs/`. Each job becomes one trace, and TLC looks for a run of
+`ApprovalFlow` that takes the same steps and is in the logged state after each
+(`TraceApprovalFlow.tla`). The guards are fixed at the intended design there, so a check
+missing from the code fails the trace instead of relaxing the model.
+
+| Logged step | Model action | Logged by |
+| --- | --- | --- |
+| `start`, `pause`, `complete`, `fail` | `WorkerStartsJob`, `WorkerSavesPause`, `WorkerCompletes`, `RunRaises` | `worker.run_once` |
+| `call` | `SdkInvokesTool` if the call got through, else no change | `control.invoke_tool` |
+| `decide` | `OperatorDecides` | `control.decide_approval` |
+| `retry` | `OperatorRetries` | `store.retry` |
+
+- Exit 0: the model allows every logged step.
+- Exit 1: a run took a step the model forbids. The steps up to it are printed. Decide
+  whether the code or the model is wrong as below.
+- Exit 2: the check cannot be trusted. Every run first judges one allowed example and one
+  forbidden example per rule (`FORBIDDEN`), each of which must stop at its known step.
+  It also requires every kind of step in `MUST_LOG` to appear in the logs, so running a
+  few tests by hand ends here too.
+
+What a trace does not show:
+
+- Only orderings the integration tests produce are checked, one job at a time.
+- A tool call logs the approval id it was handed, not the provider's call id, so a
+  resume that hands one approved call another approved call's id passes when the tool and
+  arguments are the same.
+- A crash or a lost session writes no line. A second `start` is read as one of them; the
+  lock itself is not logged. A replaced worker that still saves a result is caught.
+- A decision or retry that raises changes nothing and is not logged.
+- For a tool that needs no approval, only the job's status is checked. Grants, goal
+  state, deduplication, argument allow lists and what a tool did are not in the model.
+- `enqueue` and `ingest` are not logged, so a trace starts at the first `start` or call.
 
 Read every result with the pstack `/statechart` skill: on a violation it tells the
 shortest path in plain words, and on a pass it draws how the job moves between states.
@@ -144,12 +191,16 @@ pass, and `--ci` requires that.
 Coverage: `src/personal_agent/control.py` (`decide_approval`, `invoke_tool`, `_decide`,
 `_decide_plain`, `_approved`), `src/personal_agent/worker.py` (`run_once`, `_pause`),
 `src/personal_agent/runtime.py` (`build_tools`, the tools' approval ids, paused-run
-resume), `src/personal_agent/store.py` (`paused_run`, `retry`),
+resume), `src/personal_agent/store.py` (`paused_run`, `retry`, `log_step`),
 `src/personal_agent/models.py` (`Paused`).
 
-Sync commit: `879c6f5`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
+Sync commit: `409caf5`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
 files that changed since then. Move the sync commit forward, in both places, only after
 you have read the changed code against the tables above and the spec still describes it.
+
+Code that commits a new kind of change to a job's status, saved run or approvals must
+call `store.log_step` in that transaction. Without it, the next logged step usually shows a
+state the model did not expect, and the trace fails there.
 
 When a change is intended (a new status, a new decision, a new guard): add the variable,
 action or constant to `ApprovalFlow.tla` with a comment naming the code, add its snippet

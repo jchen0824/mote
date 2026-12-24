@@ -205,9 +205,10 @@ ModelCallsApprovalTool(w, c, a) ==
 (* state upserted with a new pause_id, and one new agent_approvals row with *)
 (* a new UUID per paused call. The old code instead upserted one row per    *)
 (* (job_id, call_id), here row c, resetting it to pending on conflict.      *)
+(* Slot numbers a pause's rows in call id order, so a real run, which logs  *)
+(* them in no order, maps to one numbering (TraceApprovalFlow.tla).         *)
 NewRows(w) == nextId..(nextId + Cardinality(asked[w]) - 1)
-Slot(w) == CHOOSE f \in [asked[w] -> NewRows(w)] :
-               \A x, y \in asked[w] : x # y => f[x] # f[y]
+Slot(w) == [c \in asked[w] |-> nextId + Cardinality({d \in asked[w] : d < c})]
 
 WorkerSavesPause(w) ==
     /\ phase[w] = "running" /\ conn[w]
