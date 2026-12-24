@@ -77,6 +77,7 @@ missing from the code fails the trace instead of relaxing the model.
 | `call` | `SdkInvokesTool` if the call got through, else no change | `control.invoke_tool` |
 | `decide` | `OperatorDecides` | `control.decide_approval` |
 | `retry` | `OperatorRetries` | `store.retry` |
+| `stop` | `EvaluationStopsJob` | `stop` in `evaluation/tools_cli.py`, at its job timeout |
 
 - Exit 0: the model allows every logged step.
 - Exit 1: a run took a step the model forbids. The steps up to it are printed. Decide
@@ -128,6 +129,7 @@ say why in its comment. Never weaken a property to make a run pass.
 | `WorkerCompletes`, `RunRaises` | the end of `worker.run_once` |
 | `WorkerDies`, `SessionLost`, `OrphanedRunEnds` | a crashed worker, and AGENTS.md's "a database disconnect can release ownership before execution stops" |
 | `OperatorRetries` | `store.retry` |
+| `EvaluationStopsJob` | `stop` in `evaluation/tools_cli.py`, after its timeout cancelled the worker |
 | `OperatorDecides`, `OperatorReads`/`OperatorWrites` | `control.decide_approval` on an approval UUID, atomic under the job row lock, split in two without it |
 
 | Guard constant | Snippet `check.py` looks for |
@@ -192,7 +194,8 @@ Coverage: `src/personal_agent/control.py` (`decide_approval`, `invoke_tool`, `_d
 `_decide_plain`, `_approved`), `src/personal_agent/worker.py` (`run_once`, `_pause`),
 `src/personal_agent/runtime.py` (`build_tools`, the tools' approval ids, paused-run
 resume), `src/personal_agent/store.py` (`paused_run`, `retry`, `log_step`),
-`src/personal_agent/models.py` (`Paused`).
+`src/personal_agent/models.py` (`Paused`),
+`src/personal_agent/evaluation/tools_cli.py` (`stop`).
 
 Sync commit: `409caf5`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
 files that changed since then. Move the sync commit forward, in both places, only after

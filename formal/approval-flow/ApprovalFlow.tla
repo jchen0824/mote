@@ -302,6 +302,16 @@ OperatorRetries ==
     /\ Unchanged_rows
     /\ Unchanged_ops
 
+(* evaluation/tools_cli.stop: an evaluation gives up on a job at its timeout, *)
+(* after cancelling the worker that may have held it.                       *)
+EvaluationStopsJob ==
+    /\ status \in {"queued", "running"} /\ lock = NoWorker
+    /\ status' = "failed"
+    /\ UNCHANGED <<saved, hasSaved, lock, conn, phase, toRun, asked, callArgs, issued,
+                   faults, ran, decided>>
+    /\ Unchanged_rows
+    /\ Unchanged_ops
+
 (* `personal-agent approve|deny APPROVAL_ID`: control.decide_approval, by   *)
 (* the row's UUID.                                                          *)
 DecideAllowed(i) ==
@@ -368,6 +378,7 @@ Next ==
                                       \/ OperatorReads(i, b)
     \/ OperatorWrites
     \/ OperatorRetries
+    \/ EvaluationStopsJob
     \/ Done
 
 \* The operator eventually answers what is waiting for them.

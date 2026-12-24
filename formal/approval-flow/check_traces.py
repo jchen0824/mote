@@ -62,6 +62,7 @@ MUST_LOG = (
     "complete",
     "fail",
     "retry",
+    "stop",
 )
 
 
@@ -325,6 +326,10 @@ def _worker_takes_a_waiting_job(lines: list[Line]) -> None:
     lines.insert(3, start)
 
 
+def _evaluation_stops_a_waiting_job(lines: list[Line]) -> None:
+    lines.insert(3, {**copy.deepcopy(lines[2]), "step": "stop", "status": "failed"})
+
+
 def _replaced_worker_saves_its_result(lines: list[Line]) -> None:
     lines.insert(5, {**copy.deepcopy(lines[4]), "attempt": 3})
 
@@ -342,6 +347,7 @@ FORBIDDEN: dict[str, tuple[Callable[[list[Line]], None], int]] = {
     "a denied request goes back to pending": (_denial_is_reopened, 3),
     "a job is requeued with a request pending": (_job_is_requeued_while_a_request_is_pending, 2),
     "a worker takes a job that waits for the operator": (_worker_takes_a_waiting_job, 3),
+    "an evaluation stops a job that waits for the operator": (_evaluation_stops_a_waiting_job, 3),
     "a replaced worker saves its result": (_replaced_worker_saves_its_result, 7),
 }
 

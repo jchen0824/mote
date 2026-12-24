@@ -45,6 +45,7 @@ COVERED_FILES = (
     "src/personal_agent/runtime.py",
     "src/personal_agent/store.py",
     "src/personal_agent/models.py",
+    "src/personal_agent/evaluation/tools_cli.py",
 )
 
 

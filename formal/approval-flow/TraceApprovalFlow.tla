@@ -69,6 +69,7 @@ LoggedStep ==
        \/ Step.step = "complete" /\ WorkerCompletes(Runner)
        \/ Step.step = "fail" /\ RunRaises(Runner)
        \/ Step.step = "retry" /\ OperatorRetries
+       \/ Step.step = "stop" /\ EvaluationStopsJob
        \/ Step.step = "decide" /\ OperatorDecides(Step.row, Step.approve)
        \/ Step.step = "call" /\ ToolCall
     /\ MatchesLoggedState
@@ -78,14 +79,15 @@ LoggedStep ==
 (* Steps no log line records, taken only where the next line needs one:     *)
 (* - before a pause, the model asked for each call the pause saved;          *)
 (* - before a start, an earlier worker had died or lost its session, since   *)
-(*   the lock lets only one worker hold the workspace.                       *)
+(*   the lock lets only one worker hold the workspace;                       *)
+(* - before a stop, the evaluation had cancelled the worker.                 *)
 UnloggedStep ==
     /\ \/ /\ Step.step = "pause"
           /\ LET todo == Step.saved \ {i \in Step.saved : Step.rows[i].call \in asked[Runner]}
              IN /\ todo # {}
                 /\ LET i == CHOOSE i \in todo : \A j \in todo : i <= j
                    IN ModelCallsApprovalTool(Runner, Step.rows[i].call, Step.rows[i].args)
-       \/ /\ Step.step = "start"
+       \/ /\ Step.step \in {"start", "stop"}
           /\ \E w \in Workers : WorkerDies(w) \/ SessionLost(w) \/ OrphanedRunEnds(w)
     /\ UNCHANGED <<trace, at>>
 
