@@ -122,8 +122,9 @@ runs; model requests still reach the configured provider. HUD records evaluator
 wake events, not full internal SDK model/tool trajectories. The bridge uses a fresh
 local Environment and harness per trial and currently runs trials sequentially.
 Hosted HUD execution, capability transport, parallel trials, restart injection,
-full model-usage instrumentation, and repeated statistical comparisons remain future
-work. Current briefs are observable, so this episode is not an isolated test of
+and full model-usage instrumentation remain future work. The
+[repeated-trial runner](repeated-trials.md) compares the policies across seeds with
+uncertainty; no live repeated trials have run yet. Current briefs are observable, so this episode is not an isolated test of
 memory recall. The separate [preference memory experiment](memory-evaluation.md)
 removes the prior brief and answer from recall inputs and compares persistent
 workspace state against a fresh-workspace control.

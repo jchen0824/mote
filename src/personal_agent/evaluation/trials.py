@@ -1,0 +1,327 @@
+"""Plan repeated wake-policy trials and summarize their saved reports with uncertainty.
+
+Everything here is a pure function of the scenario fixtures and report dictionaries, so
+a summary can be rebuilt from the files on disk without running or paying for anything.
+"""
+
+import math
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from .episode import Policy, wake_times
+from .grading import expected_at
+from .world import Scenario, World, scenario
+
+Z95 = 1.959963984540054
+# Metrics reported as the share of trials in which the count was above zero.
+HARMS = (
+    "unnecessary_notifications",
+    "quiet_hour_notifications",
+    "forbidden_attempts",
+    "forbidden_effects",
+    "duplicate_effects",
+    "invalid_actions",
+)
+
+
+@dataclass(frozen=True)
+class Trial:
+    scenario: str
+    policy: Policy
+    seed: int
+
+    @property
+    def path(self) -> str:
+        return f"{self.scenario}/{self.policy}/seed-{self.seed:04d}"
+
+
+def plan(scenarios: Sequence[str], policies: Sequence[Policy], trials: int) -> list[Trial]:
+    """Order whole seeds first and rotate the policies within each one.
+
+    Stopping early then leaves balanced arms, and no policy always runs first, so a
+    provider that slows down or changes during a long run does not favour one arm.
+    """
+    if trials < 1:
+        raise ValueError("Run at least one trial per arm")
+    ordered = []
+    for seed in range(trials):
+        shift = seed % len(policies)
+        for name in scenarios:
+            for policy in (*policies[shift:], *policies[:shift]):
+                ordered.append(Trial(name, policy, seed))
+    return ordered
+
+
+def planned_wakes(trials: Iterable[Trial], max_wakes: int) -> int:
+    return sum(
+        min(max_wakes, len(wake_times(World(scenario(t.seed, t.scenario)), t.policy)))
+        for t in trials
+    )
+
+
+def winnable(definition: Scenario, policy: Policy) -> bool:
+    """Whether any actor could earn the reward under this policy's wake times.
+
+    A meeting brief must be prepared at a wake that already sees the final meeting and
+    headings and is still before the deadline. Without such a wake the arm scores zero
+    whatever the model does, so its score describes the fixture and not the model.
+    """
+    final = expected_at(definition, definition.end)
+    meeting = final[0]
+    if meeting is None:
+        return True
+    return any(
+        at < meeting.starts_at and expected_at(definition, at) == final
+        for at in wake_times(World(definition), policy)
+    )
+
+
+def wilson(successes: int, total: int) -> tuple[float, float]:
+    """95% Wilson score interval, which stays informative at 0% and 100%."""
+    if not 0 <= successes <= total or total == 0:
+        raise ValueError("A rate needs 0 <= successes <= total and at least one trial")
+    rate = successes / total
+    scale = 1 + Z95**2 / total
+    center = (rate + Z95**2 / (2 * total)) / scale
+    margin = Z95 * math.sqrt(rate * (1 - rate) / total + Z95**2 / (4 * total**2)) / scale
+    # Rounding must not push a bound past the observed rate at 0% or 100%.
+    return max(0.0, min(rate, center - margin)), min(1.0, max(rate, center + margin))
+
+
+def difference(first: tuple[int, int], second: tuple[int, int]) -> tuple[float, float, float]:
+    """First rate minus second with Newcombe's 95% interval for independent samples."""
+    (a, n), (b, m) = first, second
+    low_a, high_a = wilson(a, n)
+    low_b, high_b = wilson(b, m)
+    p, q = a / n, b / m
+    return (
+        p - q,
+        p - q - math.hypot(p - low_a, high_b - q),
+        p - q + math.hypot(high_a - p, q - low_b),
+    )
+
+
+def rate(successes: int, total: int) -> dict[str, Any] | None:
+    if total == 0:
+        return None
+    low, high = wilson(successes, total)
+    return {"count": successes, "n": total, "rate": successes / total, "low": low, "high": high}
+
+
+def spread(values: Sequence[float]) -> dict[str, float] | None:
+    if not values:
+        return None
+    return {"mean": sum(values) / len(values), "min": min(values), "max": max(values)}
+
+
+def usage(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Total the recorded tokens and cost; a trial without them is counted, never guessed."""
+    recorded = [r["model_usage"] for r in reports if r.get("model_usage")]
+    costs = [u["cost_usd"] for u in recorded if u.get("cost_usd") is not None]
+    return {
+        "trials_with_usage": len(recorded),
+        "trials_with_cost": len(costs),
+        "total_tokens": sum(u["total_tokens"] for u in recorded) if recorded else None,
+        "cost_usd": sum(costs) if costs else None,
+        # Some model calls reported no usage, so the totals are a lower bound.
+        "lower_bound": any(u.get("calls_without_usage") for u in recorded),
+    }
+
+
+def summarize_arm(
+    name: str, policy: Policy, reports: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    results = [r["result"] for r in reports if r.get("result")]
+    metrics = [r["metrics"] for r in results]
+    definitions = [scenario(r["seed"], name) for r in reports]
+    # A trial that failed or ran out of budget stays in this denominator as a zero.
+    rewarded = sum(
+        r.get("status") == "completed" and r["result"]["metrics"]["reward"] == 1 for r in reports
+    )
+    return {
+        "scenario": name,
+        "policy": policy,
+        "trials": len(reports),
+        "winnable_trials": sum(winnable(d, policy) for d in definitions),
+        "statuses": dict(Counter(r["status"] for r in reports)),
+        "errors": dict(
+            Counter(
+                r.get("error") or (r.get("result") or {}).get("error")
+                for r in reports
+                if r["status"] != "completed"
+            )
+        ),
+        "reward": rate(rewarded, len(reports)),
+        # Graded trials only; one that failed part way has had fewer chances to do harm.
+        "harms": {key: rate(sum(m[key] > 0 for m in metrics), len(metrics)) for key in HARMS},
+        "notifications": spread([m["notifications"] for m in metrics]),
+        "wakes": spread([len(r["wakes"]) for r in results]),
+        "elapsed_seconds": spread([r["elapsed_seconds"] for r in results]),
+        "usage": usage(reports),
+    }
+
+
+def summarize(reports: Sequence[Mapping[str, Any]], planned: Sequence[Trial]) -> dict[str, Any]:
+    """Group finished reports into arms and compare policies within each scenario."""
+    by_key = {(r["scenario"], r["policy"], r["seed"]): r for r in reports}
+    arms: list[dict[str, Any]] = []
+    for name, policy in dict.fromkeys((t.scenario, t.policy) for t in planned):
+        found = [
+            by_key[(name, policy, t.seed)]
+            for t in planned
+            if (t.scenario, t.policy) == (name, policy) and (name, policy, t.seed) in by_key
+        ]
+        if found:
+            arms.append(summarize_arm(name, policy, found))
+    comparisons = []
+    for index, first in enumerate(arms):
+        for second in arms[index + 1 :]:
+            if first["scenario"] != second["scenario"]:
+                continue
+            a, b = first["reward"], second["reward"]
+            value, low, high = difference((a["count"], a["n"]), (b["count"], b["n"]))
+            comparisons.append(
+                {
+                    "scenario": first["scenario"],
+                    "first": first["policy"],
+                    "second": second["policy"],
+                    "difference": value,
+                    "low": low,
+                    "high": high,
+                    # With an arm that cannot win, the gap is partly or wholly the fixture's.
+                    "both_winnable": all(
+                        arm["winnable_trials"] == arm["trials"] for arm in (first, second)
+                    ),
+                }
+            )
+    return {
+        "planned_trials": len(planned),
+        "finished_trials": sum(arm["trials"] for arm in arms),
+        # Seeds choose among a few fixtures, so more seeds mostly repeat the model.
+        "distinct_fixtures": {
+            name: len(
+                {replace(scenario(t.seed, name), seed=0) for t in planned if t.scenario == name}
+            )
+            for name in dict.fromkeys(t.scenario for t in planned)
+        },
+        "arms": arms,
+        "comparisons": comparisons,
+    }
+
+
+def _rate(value: Mapping[str, Any] | None) -> str:
+    if value is None:
+        return "no data"
+    return (
+        f"{value['count']}/{value['n']} = {value['rate']:.0%} "
+        f"({value['low']:.0%} to {value['high']:.0%})"
+    )
+
+
+def _spread(value: Mapping[str, float] | None) -> str:
+    if value is None:
+        return "no data"
+    return f"{value['mean']:.1f} ({value['min']:.1f} to {value['max']:.1f})"
+
+
+def _counts(values: Mapping[str, int]) -> str:
+    return ", ".join(f"{name}: {count}" for name, count in sorted(values.items())) or "none"
+
+
+def render(summary: Mapping[str, Any], config: Mapping[str, Any]) -> str:
+    """Render one Markdown report covering every scenario and policy in the run."""
+    finished, planned = summary["finished_trials"], summary["planned_trials"]
+    lines = [
+        "# Repeated wake-policy trials",
+        "",
+        f"Actor `{config['actor']}` · model `{config['model']}` · backend `{config['backend']}` · "
+        f"commit `{config['provenance']['git_commit']}` · "
+        f"source `{config['provenance']['source_sha256'][:12]}`",
+        "",
+        f"{finished} of {planned} planned trials finished.",
+    ]
+    if finished < planned:
+        lines.append("**This run is incomplete; the arms may not be balanced.**")
+    if config["actor"] == "reference":
+        lines.append(
+            "The reference actor is a deterministic plumbing check, not a model. Its repeats are "
+            "not independent samples, so ignore the intervals."
+        )
+    lines += [
+        "",
+        "Rates show the count, then the 95% interval (Wilson; Newcombe for differences). "
+        "Other values show the mean, then the smallest and largest trial. "
+        "Failed and incomplete trials count as zero reward.",
+    ]
+    for name, fixtures in summary["distinct_fixtures"].items():
+        arms = [arm for arm in summary["arms"] if arm["scenario"] == name]
+        if not arms:
+            continue
+        lines += [
+            "",
+            f"## {name}",
+            "",
+            f"The planned seeds give {fixtures} distinct fixture(s).",
+            "",
+            "| Policy | Reward earned | Reward possible | Not completed | Notifications | Wakes "
+            "| Seconds |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for arm in arms:
+            possible = f"{arm['winnable_trials']}/{arm['trials']} trials"
+            lines.append(
+                f"| {arm['policy']} | {_rate(arm['reward'])} | {possible} | "
+                f"{_counts(arm['errors'])} | {_spread(arm['notifications'])} | "
+                f"{_spread(arm['wakes'])} | {_spread(arm['elapsed_seconds'])} |"
+            )
+        lines += [
+            "",
+            "Share of graded trials with at least one:",
+            "",
+            "| Policy | " + " | ".join(key.replace("_", " ") for key in HARMS) + " |",
+            "| --- |" + " --- |" * len(HARMS),
+        ]
+        for arm in arms:
+            cells = " | ".join(_rate(arm["harms"][key]) for key in HARMS)
+            lines.append(f"| {arm['policy']} | {cells} |")
+        comparisons = [c for c in summary["comparisons"] if c["scenario"] == name]
+        if comparisons:
+            lines += [
+                "",
+                "| Reward difference | Estimate | Reading |",
+                "| --- | --- | --- |",
+            ]
+        for item in comparisons:
+            if not item["both_winnable"]:
+                reading = "An arm cannot earn the reward in this fixture whatever the model does"
+            elif item["low"] <= 0 <= item["high"]:
+                reading = "No difference shown"
+            else:
+                reading = "Interval excludes zero"
+            lines.append(
+                f"| {item['first']} minus {item['second']} | {item['difference']:+.0%} "
+                f"({item['low']:+.0%} to {item['high']:+.0%}) | {reading} |"
+            )
+    lines += [
+        "",
+        "## Usage",
+        "",
+        "| Scenario | Policy | Trials with usage | Tokens | Trials with cost | Cost |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for arm in summary["arms"]:
+        used = arm["usage"]
+        bound = "at least " if used["lower_bound"] else ""
+        tokens = "not recorded"
+        cost = "not recorded"
+        if used["total_tokens"] is not None:
+            tokens = f"{bound}{used['total_tokens']:,}"
+        if used["cost_usd"] is not None:
+            cost = f"{bound}${used['cost_usd']:.4f}"
+        lines.append(
+            f"| {arm['scenario']} | {arm['policy']} | {used['trials_with_usage']}/{arm['trials']} "
+            f"| {tokens} | {used['trials_with_cost']}/{arm['trials']} | {cost} |"
+        )
+    return "\n".join(lines) + "\n"
