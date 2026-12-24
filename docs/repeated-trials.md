@@ -28,8 +28,9 @@ Each run writes `eval-results/trials-<id>/`:
 | `<scenario>/<policy>/seed-NNNN/report.json` | The ordinary report of one trial |
 
 `--resume RUN_DIR` continues an interrupted run, or extends a finished one when `--trials`
-is larger. It refuses if the source, dependencies, model, limits, scenarios or policies
-changed, because those trials would not measure the same thing. A trial that failed is a
+is larger. It refuses if the source, dependencies, model, sandbox image name, limits,
+scenarios or policies changed, because those trials would not measure the same thing. It
+compares the image by name, so do not pull a newer image under the same tag mid-run. A trial that failed is a
 result and is not run again. A trial that was killed part way is kept under a new name
 ending in `-interrupted-<id>`, left out of the summary, and run again.
 

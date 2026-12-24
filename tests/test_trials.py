@@ -285,6 +285,10 @@ def test_resume_extends_a_pilot_but_refuses_a_changed_experiment(tmp_path, live,
         run(tmp_path, *LIVE, "--trials", "2", "--resume", str(root))
     with pytest.raises(ValueError, match="limits changed"):
         run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root), "--wake-timeout", "60")
+    monkeypatch.setenv("SANDBOX_IMAGE", "python:3.13-slim")
+    with pytest.raises(ValueError, match="sandbox_image changed"):
+        run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root))
+    monkeypatch.delenv("SANDBOX_IMAGE")
     monkeypatch.setenv("OPENAI_MODEL", "other-model")
     with pytest.raises(ValueError, match="model changed"):
         run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root))

@@ -117,6 +117,7 @@ async def execute(args: argparse.Namespace) -> int:
         "provenance": provenance(),
         "actor": args.actor,
         "model": settings.model if settings else None,
+        "sandbox_image": settings.image if settings else None,
         "backend": args.backend,
         "scenarios": list(scenarios),
         "scenario_version": SCENARIO_VERSION,
