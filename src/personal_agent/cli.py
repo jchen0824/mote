@@ -68,9 +68,11 @@ def parser() -> argparse.ArgumentParser:
     )
     commands.add_parser("approvals", help="List tool calls waiting for the operator's decision")
     approve = commands.add_parser("approve", help="Allow a paused tool call and resume its job")
-    approve.add_argument("approval_id")
     deny = commands.add_parser("deny", help="Refuse a paused tool call and resume its job")
-    deny.add_argument("approval_id")
+    for command in (approve, deny):
+        command.add_argument(
+            "approval_id", help="the approval's UUID, as `personal-agent approvals` lists it"
+        )
     return result
 
 

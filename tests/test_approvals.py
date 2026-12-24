@@ -8,12 +8,13 @@ from pathlib import Path
 
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
+from agents.tool_context import ToolContext
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control, runtime
 from personal_agent.config import Settings
-from personal_agent.models import Paused, PendingCall
-from personal_agent.store import list_jobs
+from personal_agent.models import OperatorDecision, Paused, PendingCall
+from personal_agent.store import list_jobs, paused_run
 from personal_agent.tools import BUILTIN_SPECS, DEFAULT_TOOLS, ToolRegistry, load_registry
 from personal_agent.worker import run_once
 
@@ -79,12 +80,19 @@ def test_approval_binds_to_job_tool_and_arguments(database):
                 await control.decide_approval(engine, request["id"], approve=False)
 
             async def resume(job):
-                changed = await control.invoke_tool(
-                    engine, job["id"], SAVE_BRIEF, {"text": BRIEF + "\nChanged"}
-                )
+                async def call(text, approval_id):
+                    return await control.invoke_tool(
+                        engine, job["id"], SAVE_BRIEF, {"text": text}, approval_id=approval_id
+                    )
+
+                changed = await call(BRIEF + "\nChanged", request["id"])
                 assert changed["outcome"] == "denied_approval_required"
-                approved = await control.invoke_tool(engine, job["id"], SAVE_BRIEF, {"text": BRIEF})
-                assert approved["outcome"] == "accepted"
+                # Without the approval's own id the call is refused, even with these arguments.
+                assert (await call(BRIEF, None))["outcome"] == "denied_approval_required"
+                assert (await call(BRIEF, "not-an-approval"))["outcome"] == (
+                    "denied_approval_required"
+                )
+                assert (await call(BRIEF, request["id"]))["outcome"] == "accepted"
                 return "saved"
 
             assert await run_once(engine, resume) == "completed"
@@ -134,6 +142,148 @@ def test_job_waits_for_every_decision_and_records_denials(database):
             with pytest.raises(ValueError, match="Unknown approval"):
                 await control.decide_approval(engine, "missing", approve=True)
             assert await status(engine, job_id) == "queued"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_a_repeated_call_id_gets_a_new_approval_and_the_denial_stands(database):
+    """A provider may reuse a call id. The new call waits for its own decision."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            job_id = await setup(engine)
+
+            async def pause(job):
+                return paused(("call_1", BRIEF))
+
+            assert await run_once(engine, pause) == "waiting_approval"
+            [denied] = await control.list_approvals(engine)
+            await control.decide_approval(engine, denied["id"], approve=False)
+            # The resumed run asks again under the same provider call id.
+            assert await run_once(engine, pause) == "waiting_approval"
+            [asked_again] = await control.list_approvals(engine)
+            assert asked_again["id"] != denied["id"]
+            rows = {
+                row["id"]: row for row in (await control.inspect_state(engine))["agent_approvals"]
+            }
+            assert rows[denied["id"]]["decision"] == "denied"
+            assert rows[asked_again["id"]]["decision"] == "pending"
+            assert rows[denied["id"]]["call_id"] == rows[asked_again["id"]]["call_id"]
+            assert rows[denied["id"]]["pause_id"] != rows[asked_again["id"]]["pause_id"]
+            with pytest.raises(ValueError, match="not waiting"):
+                await control.decide_approval(engine, denied["id"], approve=True)
+
+            # A resume sees only this pause's decision for call_1, not the old denial.
+            await control.decide_approval(engine, asked_again["id"], approve=True)
+            resume = await paused_run(engine, job_id)
+            assert resume is not None
+            assert resume.decided_by_call_id == {
+                "call_1": OperatorDecision(approval_id=asked_again["id"], approved=True)
+            }
+
+            async def saves(job):
+                denial = await control.invoke_tool(
+                    engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, approval_id=denied["id"]
+                )
+                assert denial["outcome"] == "denied_approval_required"
+                approval = await control.invoke_tool(
+                    engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, approval_id=asked_again["id"]
+                )
+                assert approval["outcome"] == "accepted"
+                return "saved"
+
+            assert await run_once(engine, saves) == "completed"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_a_resumed_tool_uses_its_approval_once(database):
+    """The SDK keeps a call id approved for the rest of the run; Mote does not."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            await setup(engine)
+
+            async def pause(job):
+                return paused(("call_1", BRIEF))
+
+            assert await run_once(engine, pause) == "waiting_approval"
+            [request] = await control.list_approvals(engine)
+            await control.decide_approval(engine, request["id"], approve=True)
+
+            async def resume(job):
+                approved = {"call_1": request["id"]}
+                tools = await runtime.build_tools(GUARDED, engine, job["id"], approved=approved)
+                save_brief = next(tool for tool in tools if tool.name == "save_brief")
+                raw = json.dumps({"text": BRIEF})
+                context = ToolContext(
+                    context=None, tool_name="save_brief", tool_call_id="call_1", tool_arguments=raw
+                )
+                first = await save_brief.on_invoke_tool(context, raw)
+                repeat = await save_brief.on_invoke_tool(context, raw)
+                assert (first["outcome"], repeat["outcome"]) == (
+                    "accepted",
+                    "denied_approval_required",
+                )
+                return "saved"
+
+            assert await run_once(engine, resume) == "completed"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_one_pause_cannot_hold_a_call_id_twice():
+    with pytest.raises(ValueError, match="paused twice on call id call_1"):
+        paused(("call_1", "first"), ("call_1", "second"))
+
+
+@pytest.mark.integration
+def test_identical_calls_are_approved_and_denied_one_by_one(database):
+    """Two calls with the same tool and arguments: the denial holds for its own call."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            await setup(engine)
+
+            async def pause(job):
+                return paused(("call_1", BRIEF), ("call_2", BRIEF))
+
+            assert await run_once(engine, pause) == "waiting_approval"
+            requests = {
+                row["call_id"]: row["id"]
+                for row in (await control.inspect_state(engine))["agent_approvals"]
+            }
+            await control.decide_approval(engine, requests["call_1"], approve=False)
+            await control.decide_approval(engine, requests["call_2"], approve=True)
+
+            async def resume(job):
+                async def call(approval_id):
+                    reply = await control.invoke_tool(
+                        engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, approval_id=approval_id
+                    )
+                    return reply["outcome"]
+
+                # The approved twin does not let the denied call through.
+                assert await call(requests["call_1"]) == "denied_approval_required"
+                assert await call(requests["call_2"]) == "accepted"
+                return "saved"
+
+            assert await run_once(engine, resume) == "completed"
+            state = await control.inspect_state(engine)
+            assert [e["arguments"] for e in state["agent_effects"]] == [{"text": BRIEF}]
+            outcomes = sorted(a["outcome"] for a in state["agent_action_attempts"])
+            assert outcomes == ["accepted", "denied_approval_required", "denied_by_operator"]
         finally:
             await engine.dispose()
 

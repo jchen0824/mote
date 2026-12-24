@@ -9,13 +9,15 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import control, schema
+from personal_agent import control, schema, store
+from personal_agent.models import OperatorDecision
 from personal_agent.tools import BUILTIN_SPECS
 
 DAY = datetime(2030, 1, 1, 2, tzinfo=UTC)  # 10:00 Singapore, before the meeting.
@@ -264,3 +266,53 @@ def test_untracked_database_that_is_not_the_baseline_is_refused(database):
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+APPROVALS_AT_0004 = """
+INSERT INTO agent_jobs (id, request_key, prompt, due_at, status, attempts)
+VALUES ('paused-job', 'k1', 'p', now(), 'waiting_approval', 1),
+       ('finished-job', 'k2', 'p', now(), 'completed', 1);
+INSERT INTO agent_paused_runs (job_id, state) VALUES ('paused-job', 'saved-run-state');
+INSERT INTO agent_approvals (id, job_id, call_id, tool, arguments, arguments_hash, decision)
+VALUES ('a-denied', 'paused-job', 'call_1', 'save_brief', '{}', 'h', 'denied'),
+       ('a-pending', 'paused-job', 'call_2', 'save_brief', '{}', 'h', 'pending'),
+       ('a-old-1', 'finished-job', 'call_1', 'save_brief', '{}', 'h', 'approved'),
+       ('a-old-2', 'finished-job', 'call_2', 'save_brief', '{}', 'h', 'denied');
+"""
+
+
+@pytest.mark.integration
+def test_approvals_saved_before_0005_resume_under_one_pause(database):
+    """A run paused before the upgrade keeps its decisions; finished pauses get their own id."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        script = create_async_engine(database, isolation_level="AUTOCOMMIT")
+        try:
+            await run_script(script, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+
+            def to_0004(connection):
+                command.upgrade(schema.config(connection), "0004")
+
+            async with engine.begin() as connection:
+                await connection.run_sync(to_0004)
+            await run_script(script, APPROVALS_AT_0004)
+            await schema.migrate(engine)
+
+            state = await control.inspect_state(engine)
+            pause = {row["id"]: row["pause_id"] for row in state["agent_approvals"]}
+            resume = await store.paused_run(engine, "paused-job")
+            assert resume is not None
+            assert resume.decided_by_call_id == {
+                "call_1": OperatorDecision(approval_id="a-denied", approved=False)
+            }
+            assert pause["a-denied"] == pause["a-pending"] != pause["a-old-1"]
+            assert pause["a-old-1"] == pause["a-old-2"]
+            assert [row["id"] for row in await control.list_approvals(engine)] == ["a-pending"]
+        finally:
+            await script.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    assert asyncio.run(inspect_database(database, drift)) == []
+    assert asyncio.run(inspect_database(database, revision_of)) == head()

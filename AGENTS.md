@@ -37,6 +37,7 @@ uv sync --locked                # development dependencies and local package
 make check                      # lint, formatting, types, conventions, unit tests, build
 make check-integration          # real PostgreSQL and Docker; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
+make check-formal               # TLA+ model of the approval flow (Java 11+), as CI runs it
 make docs-architecture          # regenerate diagrams with test PostgreSQL
 make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
@@ -80,6 +81,7 @@ the models and the revisions disagree.
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
 | Review, merge, and live-check dependency updates | [.agents/skills/dependency-update/SKILL.md](.agents/skills/dependency-update/SKILL.md) |
 | Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
+| Model-check the operator approval flow (TLA+) | [.agents/skills/verify-approval-flow/SKILL.md](.agents/skills/verify-approval-flow/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## pstack

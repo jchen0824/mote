@@ -486,20 +486,30 @@ async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str | N
 
 
 async def _approved(
-    connection: AsyncConnection, job_id: str, spec: ToolSpec, arguments: Mapping[str, object]
+    connection: AsyncConnection,
+    job_id: str,
+    spec: ToolSpec,
+    arguments: Mapping[str, object],
+    approval_id: str | None,
 ) -> bool:
+    """Check the one approval the operator gave for this call, by the UUID Mote made.
+
+    Another approval for the same tool and arguments does not count: the operator may
+    have approved one call and denied an identical one.
+    """
     if spec.approval == "never":
         return True
+    if approval_id is None:
+        return False
     return bool(
         await connection.scalar(
-            select(approvals.c.id)
-            .where(
+            select(approvals.c.id).where(
+                approvals.c.id == approval_id,
                 approvals.c.job_id == job_id,
                 approvals.c.tool == spec.name,
                 approvals.c.arguments_hash == arguments_hash(arguments),
                 approvals.c.decision == "approved",
             )
-            .limit(1)
         )
     )
 
@@ -530,6 +540,7 @@ async def _decide(
     now: datetime | None,
     executor: Executor | None,
     validate: Validator | None,
+    approval_id: str | None,
 ) -> Decision:
     binding = (
         (await connection.execute(select(bindings).where(bindings.c.job_id == job_id)))
@@ -537,11 +548,13 @@ async def _decide(
         .one_or_none()
     )
     if binding is None:
-        return await _decide_plain(connection, job_id, spec, arguments, executor, validate)
+        return await _decide_plain(
+            connection, job_id, spec, arguments, executor, validate, approval_id
+        )
     if spec.kind == "builtin" and spec.effect == "none":
         if not await _granted(connection, spec, binding["goal_id"]):
             return Decision("denied_permission")
-        if not await _approved(connection, job_id, spec, arguments):
+        if not await _approved(connection, job_id, spec, arguments, approval_id):
             return Decision("denied_approval_required")
         # A read reports stale, paused or inactive state instead of being denied it.
         return Decision("read", result=await _goal_state(connection, job_id))
@@ -566,7 +579,7 @@ async def _decide(
         return Decision("denied_stale")
     if not await _granted(connection, spec, goal["id"]):
         return Decision("denied_permission")
-    if not await _approved(connection, job_id, spec, arguments):
+    if not await _approved(connection, job_id, spec, arguments, approval_id):
         return Decision("denied_approval_required")
     # A host-run tool brings its own check, such as a CLI's argument allow list. It
     # runs here, before deduplication and before anything reaches the executor.
@@ -587,6 +600,7 @@ async def _decide_plain(
     arguments: Mapping[str, object],
     executor: Executor | None,
     validate: Validator | None,
+    approval_id: str | None,
 ) -> Decision:
     """Authorize one call of a plain task: a job the operator enqueued, bound to no goal.
 
@@ -604,7 +618,7 @@ async def _decide_plain(
         return Decision("denied_inactive_job")
     if not await _granted(connection, spec, None):
         return Decision("denied_permission")
-    if not await _approved(connection, job_id, spec, arguments):
+    if not await _approved(connection, job_id, spec, arguments, approval_id):
         return Decision("denied_approval_required")
     if validate is not None and (invalid := validate(arguments)):
         return Decision(invalid)
@@ -681,6 +695,7 @@ async def invoke_tool(
     executor: Executor | None = None,
     validate: Validator | None = None,
     malformed: bool = False,
+    approval_id: str | None = None,
 ) -> dict[str, object]:
     """Authorize and apply one tool call in the same transaction as its audit record.
 
@@ -690,12 +705,16 @@ async def invoke_tool(
     the raw text, and is recorded as denied without reaching any check or executor.
     A `validate` callable checks the arguments of one such tool before the executor
     runs, so a refused call is audited and nothing starts.
+    A tool with `approval = "always"` runs only with the `approval_id` of the request
+    the operator approved for this very call.
     """
     async with engine.begin() as connection:
         if malformed:
             decision = Decision("denied_invalid_arguments")
         else:
-            decision = await _decide(connection, job_id, spec, arguments, now, executor, validate)
+            decision = await _decide(
+                connection, job_id, spec, arguments, now, executor, validate, approval_id
+            )
         await connection.execute(
             insert(attempts).values(
                 id=str(uuid4()),
@@ -733,7 +752,9 @@ async def list_approvals(engine: AsyncEngine) -> list[dict[str, object]]:
                 approvals.c.created_at,
             )
             .where(approvals.c.decision == "pending")
-            .order_by(approvals.c.created_at, approvals.c.job_id, approvals.c.call_id)
+            .order_by(
+                approvals.c.created_at, approvals.c.job_id, approvals.c.call_id, approvals.c.id
+            )
         )
         return [dict(row) for row in rows.mappings()]
 

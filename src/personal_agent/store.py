@@ -22,7 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from .models import Job, Resume
+from .models import Job, OperatorDecision, Resume
 
 metadata = MetaData()
 jobs = Table(
@@ -41,14 +41,20 @@ paused_runs = Table(
     "agent_paused_runs",
     metadata,
     Column("job_id", String, ForeignKey(jobs.c.id), primary_key=True),
+    # Mote makes a new id each time the run pauses; that pause's approvals carry it.
+    Column("pause_id", String, nullable=False),
     Column("state", Text, nullable=False),
     Column("saved_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
 )
 approvals = Table(
     "agent_approvals",
     metadata,
+    # Mote's own UUID: the operator approves or denies it, and _approved checks it.
     Column("id", String, primary_key=True),
     Column("job_id", String, ForeignKey(jobs.c.id), nullable=False),
+    Column("pause_id", String, nullable=False),
+    # The model provider's id for the paused call, kept only to resume the saved run.
+    # Providers may reuse it, so it identifies a call within one pause and no further.
     Column("call_id", String, nullable=False),
     Column("tool", String, nullable=False),
     Column("arguments", JSONB, nullable=False),
@@ -56,7 +62,7 @@ approvals = Table(
     Column("decision", String, nullable=False),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
     Column("decided_at", DateTime(timezone=True)),
-    UniqueConstraint("job_id", "call_id"),
+    UniqueConstraint("pause_id", "call_id"),
 )
 
 
@@ -112,17 +118,25 @@ async def retry(engine: AsyncEngine, job_id: str) -> None:
 
 async def paused_run(engine: AsyncEngine, job_id: str) -> Resume | None:
     async with engine.connect() as connection:
-        state = await connection.scalar(
-            select(paused_runs.c.state).where(paused_runs.c.job_id == job_id)
+        saved = (
+            (await connection.execute(select(paused_runs).where(paused_runs.c.job_id == job_id)))
+            .mappings()
+            .one_or_none()
         )
-        if state is None:
+        if saved is None:
             return None
+        # Only this pause's approvals: an earlier pause may have used the same call id.
         decided = await connection.execute(
-            select(approvals.c.call_id, approvals.c.decision).where(
-                approvals.c.job_id == job_id, approvals.c.decision != "pending"
+            select(approvals.c.id, approvals.c.call_id, approvals.c.decision).where(
+                approvals.c.job_id == job_id,
+                approvals.c.pause_id == saved["pause_id"],
+                approvals.c.decision != "pending",
             )
         )
         return Resume(
-            state=state,
-            approved_by_call_id={call_id: decision == "approved" for call_id, decision in decided},
+            state=saved["state"],
+            decided_by_call_id={
+                call_id: OperatorDecision(approval_id=id_, approved=decision == "approved")
+                for id_, call_id, decision in decided
+            },
         )

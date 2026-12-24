@@ -40,10 +40,15 @@ def test_calendar_reschedule_updates_the_brief_and_local_outbox(
 
     invoke_tool = control.invoke_tool
 
-    async def daytime_call(engine, job_id, spec, arguments, *, now=None):
+    async def daytime_call(engine, job_id, spec, arguments, *, now=None, **options):
         # Drive the notification path even when CI runs during Singapore quiet hours.
         return await invoke_tool(
-            engine, job_id, spec, arguments, now=now or datetime(2030, 1, 1, 2, tzinfo=UTC)
+            engine,
+            job_id,
+            spec,
+            arguments,
+            now=now or datetime(2030, 1, 1, 2, tzinfo=UTC),
+            **options,
         )
 
     async def respond(agent, *_args, **_kwargs):
