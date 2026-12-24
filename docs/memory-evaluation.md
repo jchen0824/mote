@@ -22,8 +22,8 @@ This PR adds a measurement, not a new memory implementation. Its four-conversati
 sequence gives future changes to memory extraction, consolidation, or storage a
 repeatable retention/revision check. The fresh-workspace control helps establish
 whether the answer depends on persisted state rather than the current prompt.
-The next research steps are repeated trials with usage/cost measurement, broader
-preferences, and checking that recalled preferences actually guide tool actions.
+The [episode scenarios](evaluation.md#scenarios) check that remembered preferences guide
+actions. The next research steps are repeated trials with usage/cost measurement.
 A passing synthetic recall trial alone does not make the assistant dependable.
 
 ## Run it

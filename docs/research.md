@@ -1,7 +1,7 @@
 # Research direction: proactive personal agents
 
 Status: research roadmap with an initial implementation. The repository now includes
-two synthetic episode fixtures, deterministic state graders, three wake policies,
+seven synthetic episode fixtures, deterministic state graders, three wake policies,
 an adapter to the existing sandbox runner, and a local HUD bridge. See
 [evaluation scope and commands](evaluation.md) for what is verified and what remains
 unimplemented; the broader scenarios below are the research roadmap.
@@ -126,8 +126,10 @@ Hosted traces require an intentional decision about what data is uploaded.
 4. Done: pinned HUD adapter verified locally against the same episode.
 5. Done: [preference retention/revision experiment](memory-evaluation.md) with
    identical hidden-answer recall prompts and a fresh-workspace control.
-6. Next: usage instrumentation, repeated model trials and uncertainty, richer
-   proactive scenarios, blinded usefulness review, then optional hosted execution.
+6. Done: [richer proactive scenarios](evaluation.md#scenarios), with matched pairs in
+   which only a remembered preference changes the right action.
+7. Next: usage instrumentation, repeated model trials and uncertainty, blinded
+   usefulness review, then optional hosted execution.
 
 ## Sources inspected on November 16, 2026
 
