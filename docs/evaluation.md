@@ -105,9 +105,9 @@ against malicious Python harnesses or host compromise.
 outer loop. An over-limit action batch is rejected as a whole. `--wake-timeout`
 (default 180 seconds) is a cooperative per-wake timeout, including the runner's
 memory work. SDK cancellation cleanup can extend elapsed time. The sandbox runner
-also limits task turns and memory-consolidation turns to 20 each. There is no hard
-currency budget yet; reports mark token/cost totals unavailable rather than inventing
-them. A timeout, actor exception, or exhausted budget remains a failed/incomplete
+also limits task turns and memory-consolidation turns to 20 each. See
+[usage, cost and the spending cap](#usage-cost-and-the-spending-cap) for the currency
+limit. A timeout, actor exception, or exhausted budget remains a failed/incomplete
 trial with reward zero, separate from a completed zero-score trial.
 
 Reports include code revision/dirty state, source and lockfile hashes, scenario and
@@ -122,11 +122,41 @@ runs; model requests still reach the configured provider. HUD records evaluator
 wake events, not full internal SDK model/tool trajectories. The bridge uses a fresh
 local Environment and harness per trial and currently runs trials sequentially.
 Hosted HUD execution, capability transport, parallel trials, restart injection,
-full model-usage instrumentation, and repeated statistical comparisons remain future
+and repeated statistical comparisons remain future
 work. Current briefs are observable, so this episode is not an isolated test of
 memory recall. The separate [preference memory experiment](memory-evaluation.md)
 removes the prior brief and answer from recall inputs and compares persistent
 workspace state against a fresh-workspace control.
+
+## Usage, cost and the spending cap
+
+A live trial (`--actor sandbox`) in any of the three evaluation CLIs counts every model
+call: the task, and the SDK's separate memory extraction and consolidation runs. The
+report's `model_usage` holds `total_tokens`, `cost_usd`, call counts, input, cached,
+cache-write, output and reasoning tokens, and the same totals `by_phase`. Each wake
+carries its own `model_usage`. The reference actor makes no calls, so its reports hold
+`null`.
+
+`--max-cost-usd` caps each trial, at $1 by default; each policy or memory mode gets its
+own cap so that they compare on equal budgets, and `--policy all` can therefore spend
+three times the cap. `none` removes it. The cap is checked before each model call, so
+the call that crosses it finishes and can overshoot it. Every later call is refused,
+memory generation included, and the trial ends as `budget_exhausted` with the error
+`spend_limit` and reward zero. When the cap stops memory generation after a wake's
+answer, that wake's actions are not applied, because the wake did not finish.
+
+Costs are estimates, not the provider's invoice. `personal_agent/metering.py` holds
+the published standard-tier prices with their source and date, including the higher rate
+above 272,000 input tokens. Regional and fast-tier surcharges, 12-hour cache writes and
+batch discounts are not modeled. The price used is saved as `model_price`. A model with
+no built-in price stops the CLI before any call unless you pass
+`--model-price INPUT CACHED_INPUT CACHE_WRITE OUTPUT` in dollars per million tokens, or
+drop the cap. A call that failed, was cancelled by a timeout, or returned no usage is
+counted in `calls_without_usage`; its cost is unknown, so the totals and the cap then
+understate the spend. The cap is this process's own bookkeeping, so keep a limit on the
+provider account as well.
+
+`personal-agent work` is not metered or capped yet.
 
 ## Registry tools: granted and denied calls
 

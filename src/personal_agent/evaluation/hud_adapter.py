@@ -8,6 +8,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from personal_agent.metering import UsageMeter
+
 from .episode import Actor, EpisodeResult, Limits, Policy, Wake, run_episode
 from .grading import grade
 from .memory import (
@@ -47,6 +49,7 @@ async def run_with_hud(
     limits: Limits,
     trace_dir: Path,
     on_wake: Callable[[Wake], None] | None = None,
+    meter: UsageMeter | None = None,
 ) -> tuple[EpisodeResult, float]:
     await configure_local_hud(trace_dir)
     from hud import Environment, Run
@@ -75,7 +78,7 @@ async def run_with_hud(
                 if on_wake:
                     on_wake(wake)
 
-            result = await run_episode(world, actor, policy, limits, on_wake=record)
+            result = await run_episode(world, actor, policy, limits, on_wake=record, meter=meter)
             completed.append(result)
             run.trace.content = json.dumps(asdict(result.metrics))
 
@@ -93,6 +96,7 @@ async def run_memory_with_hud(
     max_wakes: int = 4,
     wake_timeout: float = 180,
     on_wake: MemoryWakeCallback | None = None,
+    meter: UsageMeter | None = None,
 ) -> tuple[MemoryResult, float]:
     await configure_local_hud(trace_dir)
     from hud import Environment, Run
@@ -125,6 +129,7 @@ async def run_memory_with_hud(
                 max_wakes=max_wakes,
                 wake_timeout=wake_timeout,
                 on_wake=record,
+                meter=meter,
             )
             completed.append(result)
             run.trace.content = json.dumps(asdict(result.metrics))
