@@ -66,7 +66,9 @@ uv run python formal/approval-flow/check_traces.py                          # th
 While `MOTE_STEP_LOG` names a file, `store.log_step` appends one line per state change,
 just before its commit: the step, and the job's status, saved pause and approval rows as
 the database then holds them. The `database` fixture gives every integration test its own
-file in `test-results/step-logs/`. Each job becomes one trace, and TLC looks for a run of
+file in `test-results/step-logs/`. A worker can die between the line and its commit, so
+each line names its transaction, and the fixture drops the lines PostgreSQL never
+committed. Each job becomes one trace, and TLC looks for a run of
 `ApprovalFlow` that takes the same steps and is in the logged state after each
 (`TraceApprovalFlow.tla`). The guards are fixed at the intended design there, so a check
 missing from the code fails the trace instead of relaxing the model.

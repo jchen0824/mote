@@ -1,8 +1,10 @@
 import asyncio
+import json
 import os
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -63,6 +65,22 @@ def database(request, monkeypatch):
         finally:
             await engine.dispose()
 
+    async def keep_committed_steps():
+        """Drop the steps whose transaction never committed, such as a worker that died there."""
+        engine = create_async_engine(admin_url)
+        status = text("SELECT pg_xact_status(CAST(CAST(:id AS text) AS xid8))")
+        try:
+            async with engine.connect() as connection:
+                kept = [
+                    line
+                    for line in log.read_text().splitlines(keepends=True)
+                    if await connection.scalar(status, {"id": json.loads(line)["transaction"]})
+                    == "committed"
+                ]
+        finally:
+            await engine.dispose()
+        log.write_text("".join(kept))
+
     async def initialize():
         engine = create_async_engine(test_url)
         try:
@@ -75,4 +93,6 @@ def database(request, monkeypatch):
         asyncio.run(initialize())
         yield test_url.render_as_string(hide_password=False)
     finally:
+        if log.exists():
+            asyncio.run(keep_committed_steps())
         asyncio.run(database_ddl(f'DROP DATABASE "{name}"'))

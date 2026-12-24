@@ -21,6 +21,7 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy import cast as cast_sql
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -83,9 +84,11 @@ async def log_step(connection: AsyncConnection, job_id: str, step: str, **detail
 
     Call it last before the commit, while the change still holds its row lock, so one
     job's steps land in the order they happened. The state is read back from the
-    database, not from what the caller meant to write. The integration tests set the
-    variable; formal/approval-flow/check_traces.py then checks every step against the
-    TLA+ model. Arguments appear only as their hash.
+    database, not from what the caller meant to write. A line can outlive its change if
+    the commit then fails, so each names its transaction for `pg_xact_status` to settle.
+    The integration tests set the variable and drop the lines that never committed;
+    formal/approval-flow/check_traces.py then checks every step against the TLA+ model.
+    Arguments appear only as their hash.
     """
     path = os.environ.get("MOTE_STEP_LOG")
     if not path:
@@ -106,7 +109,9 @@ async def log_step(connection: AsyncConnection, job_id: str, step: str, **detail
             approvals.c.decision,
         ).where(approvals.c.job_id == job_id)
     )
+    transaction = await connection.scalar(select(cast_sql(func.pg_current_xact_id(), Text)))
     line = {
+        "transaction": transaction,
         "job_id": job_id,
         "step": step,
         **details,
