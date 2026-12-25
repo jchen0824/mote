@@ -40,7 +40,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .store import approvals, arguments_hash, jobs, paused_runs
+from .store import approvals, arguments_hash, jobs, paused_runs, storable_object
 from .tools import ToolSpec
 
 metadata = MetaData()
@@ -522,10 +522,13 @@ async def _external_call(
         result = await executor(arguments)
     except ToolTimeout as stopped:
         # The host stopped it mid-call, so record the attempt and record no effect.
-        return Decision("timeout", result=stopped.result)
+        return Decision("timeout", result=storable_object(stopped.result))
     except Exception as error:
         # Whether the call reached the tool is unknown, so record it and record no effect.
-        return Decision("failed_tool_error", result={"error": f"{type(error).__name__}: {error}"})
+        message = f"{type(error).__name__}: {error}"
+        return Decision("failed_tool_error", result=storable_object({"error": message}))
+    # The call has run, so its answer must be one the database can keep.
+    result = storable_object(result)
     if result.get("is_error") is True:
         # The tool answered with an error, so record it and no effect: a retry may call again.
         return Decision("failed_tool_error", result=result)
@@ -707,7 +710,10 @@ async def invoke_tool(
     runs, so a refused call is audited and nothing starts.
     A tool with `approval = "always"` runs only with the `approval_id` of the request
     the operator approved for this very call.
+    Text the database cannot store is replaced before any check, so the arguments that
+    are checked, run and recorded are the same.
     """
+    arguments = storable_object(arguments)
     async with engine.begin() as connection:
         if malformed:
             decision = Decision("denied_invalid_arguments")
