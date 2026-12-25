@@ -27,6 +27,10 @@ before running concurrent drives against the same checkout.
 
 ### Live scenario validation
 
+For the memory scenario in a cloud session, `python3 scripts/live_check.py` does the
+setup below and reports passed, failed or not run; see
+[dependency-update](../dependency-update/SKILL.md#4-live-model-check).
+
 Select a scenario to run through the sandbox actor. Each wake can make paid model
 calls, including memory consolidation. The memory scenario uses eight conversations. Launch Docker, configure `OPENAI_API_KEY`, `OPENAI_MODEL` and the usual
 `DATABASE_URL` in the repo's .env, then run from the checkout:

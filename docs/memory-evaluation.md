@@ -187,6 +187,11 @@ This is an acceptance comparison, not a statistical estimate of memory reliabili
 
 ## Compare main and a reviewed PR
 
+For a single pass or fail on one commit, as dependency updates need, use
+[`scripts/live_check.py`](../scripts/live_check.py) in a cloud session instead; the
+[dependency update skill](../.agents/skills/dependency-update/SKILL.md) says how. It
+needs no GitHub secret.
+
 The manual **Live memory comparison** Actions workflow runs from `main` once the
 workflow is merged. Configure the repository secret `OPENAI_API_KEY` and variable
 `OPENAI_MODEL`, then dispatch with the full commit SHA of a PR you have reviewed.
