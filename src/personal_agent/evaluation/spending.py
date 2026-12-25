@@ -70,4 +70,5 @@ def usage_line(meter: UsageMeter | None) -> str:
         return ""
     usage = meter.summary()
     cost = "unknown" if usage["cost_usd"] is None else f"${usage['cost_usd']:.4f}"
-    return f", tokens={usage['total_tokens']}, cost={cost}"
+    refused = f", refused_calls={usage['refused_calls']}" if usage["refused_calls"] else ""
+    return f", tokens={usage['total_tokens']}, cost={cost}{refused}"

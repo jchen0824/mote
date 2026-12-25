@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -69,7 +70,7 @@ def test_the_cap_refuses_calls_once_reached_and_can_span_meters():
     second.record("task", Tokens(input=1, output=0))
     with pytest.raises(SpendingCapReached):
         first.authorize("memory_extraction")
-    assert first.refused and not second.refused
+    assert second.summary()["refused_calls"] == 0
     assert first.summary()["by_phase"]["memory_extraction"]["refused_calls"] == 1
     assert first.summary()["model_calls"] == 1 and first.summary()["cost_usd"] == 0.000999
 
@@ -170,12 +171,10 @@ def test_the_runner_meters_the_task_and_both_memory_phases(run_job):
     assert model.first_call.model_settings.verbosity == "low"
 
 
-def test_the_cap_stops_memory_generation_and_the_run_does_not_pass_as_finished(run_job):
+def test_the_cap_stops_memory_generation_but_keeps_the_answer(run_job):
     meter = UsageMeter(FLAT, Budget(0.0001))
     model, job = run_job([says("Done", used(100, 10)), says(EXTRACTED, used(200, 20))], meter)
-    # The SDK swallows errors from memory generation; the runner must not.
-    with pytest.raises(SpendingCapReached):
-        job()
+    assert job() == "Done"
     assert len(model.calls) == 1
     assert meter.summary()["by_phase"]["memory_extraction"]["refused_calls"] >= 1
 
@@ -209,6 +208,28 @@ def test_a_capped_episode_reports_usage_per_wake_and_stops():
     # The second call crosses the cap and finishes; the third never starts.
     assert calls == [(1, 0), (1, 0), (0, 1)]
     assert meter.summary()["total_tokens"] == 1200
+
+
+def test_actions_count_when_the_cap_stops_only_the_memory_update():
+    meter = UsageMeter(FLAT, Budget(0.0005))
+    note = json.dumps({"actions": [{"kind": "notify", "key": "n", "text": "Hello"}]})
+    task = spending_runner(meter, note)
+
+    async def run(job):
+        answer = await task(job)
+        # The SDK catches this in its memory phase, so the runner still answers.
+        with suppress(SpendingCapReached):
+            meter.authorize("memory_extraction")
+        return answer
+
+    result = asyncio.run(
+        run_episode(World(scenario()), SandboxActor(run), "event-driven", meter=meter)
+    )
+    first, second = result.wakes
+    assert first.error is None and len(first.records) == 1
+    assert first.model_usage["by_phase"]["memory_extraction"]["refused_calls"] == 1
+    assert (second.error, second.records) == ("spend_limit", ())
+    assert result.status == "budget_exhausted"
 
 
 def test_a_capped_memory_trial_is_budget_exhausted():

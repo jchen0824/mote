@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
-from .metering import Phase, SpendingCapReached, Tokens, UsageMeter
+from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
 from .store import paused_run
 from .tools import (
@@ -396,10 +396,8 @@ class SandboxRunner:
                         max_turns=20,
                     )
                 # Session close performs memory consolidation and snapshot persistence.
-                # The SDK logs memory errors instead of raising them, so a call the cap
-                # refused there is raised here; the run did not finish its work.
-                if self.meter is not None and self.meter.refused:
-                    raise SpendingCapReached("The spending cap stopped memory generation")
+                # The SDK logs memory errors instead of raising them. That includes a call the
+                # spending cap refused: the answer still stands, and the meter counts the refusal.
                 if result.interruptions:
                     return Paused(
                         state=result.to_state().to_string(),

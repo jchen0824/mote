@@ -141,9 +141,14 @@ carries its own `model_usage`. The reference actor makes no calls, so its report
 own cap so that they compare on equal budgets, and `--policy all` can therefore spend
 three times the cap. `none` removes it. The cap is checked before each model call, so
 the call that crosses it finishes and can overshoot it. Every later call is refused,
-memory generation included, and the trial ends as `budget_exhausted` with the error
-`spend_limit` and reward zero. When the cap stops memory generation after a wake's
-answer, that wake's actions are not applied, because the wake did not finish.
+memory generation included. A refused task call ends the trial as `budget_exhausted`
+with the error `spend_limit` and reward zero.
+
+When the cap stops only memory generation, the wake keeps its answer and its actions
+are applied; that wake's memory update is lost or incomplete, and `refused_calls` under
+`by_phase` shows it. The next wake then stops at its first call. On the last wake
+nothing is left to refuse, so the trial can finish as `completed` with `refused_calls`
+above zero.
 
 Costs are estimates, not the provider's invoice. `personal_agent/metering.py` holds
 the published standard-tier prices with their source and date, including the higher rate

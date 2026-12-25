@@ -119,10 +119,6 @@ class UsageMeter:
         self.budget = budget
         self.calls: list[Call] = []
 
-    @property
-    def refused(self) -> bool:
-        return any(call.outcome == "refused" for call in self.calls)
-
     def authorize(self, phase: Phase) -> None:
         if self.budget.exhausted:
             self.calls.append(Call(phase, "refused"))
