@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Prepare a Claude Code cloud session for Mote: Docker, test PostgreSQL, dependencies.
 # Does nothing outside a cloud session, so it is safe to call from a SessionStart hook.
+# Claude projects' cloud threads don't run repository hooks: run it by hand there.
+# Safe to run again; whatever is already running or downloaded is kept.
 set -euo pipefail
 [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -19,7 +21,7 @@ docker info >/dev/null 2>&1 || { echo "Docker did not start; see /tmp/dockerd.lo
 
 uv sync --locked --extra eval --quiet &
 sync=$!
-docker pull -q python:3.12-slim >/dev/null &
+{ docker image inspect python:3.12-slim || docker pull -q python:3.12-slim; } >/dev/null 2>&1 &
 pull=$!
 if [ -z "$(docker ps -q --filter name='^personal-agent-tests$')" ]; then
   docker run --quiet --detach --rm --name personal-agent-tests \
@@ -35,3 +37,6 @@ docker exec personal-agent-tests pg_isready -q -h 127.0.0.1 -U personal_agent -d
 wait "$sync"
 wait "$pull"
 echo "Mote is ready: Docker, test PostgreSQL on port 55433, dependencies on Python 3.12."
+if [ -z "${CLAUDE_ENV_FILE:-}" ]; then
+  echo "For make check-integration, run: export TEST_DATABASE_URL=$test_url"
+fi
