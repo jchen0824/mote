@@ -58,9 +58,12 @@ Pin the merge to that head SHA, check that CI passes on `main`, then report what
 Ask first when the change is not low-risk. That always includes grants, approvals or
 sandbox boundaries, the job queue, a migration, CI workflows or rulesets, a grader's pass
 criteria, and this section. To ask, send the explainer with the one decision you need, and
-wait for a yes. Dependency updates follow the
-[dependency-update skill](.agents/skills/dependency-update/SKILL.md), which still needs the
-user's instruction to merge. If the user says to wait or wants to review, that wins.
+wait for a yes. If the user says to wait or wants to review, that wins.
+
+Dependency updates that you or Dependabot opened have the same standing approval: merge one
+when it is ready, then report what merged. The
+[dependency-update skill](.agents/skills/dependency-update/SKILL.md) says when that is; a
+runtime update needs a passing live model check first.
 
 ### Proof before "done"
 
