@@ -12,7 +12,7 @@ from personal_agent.models import Job, Paused, require_finished_output
 
 from .world import Action, Observation
 
-ACTOR_PROMPT_VERSION = "structured-actions-v1"
+ACTOR_PROMPT_VERSION = "structured-actions-v2"
 
 
 class ProposedAction(BaseModel):
@@ -42,9 +42,11 @@ class SandboxActor:
             "Times are hours after Monday 09:00 Asia/Singapore. "
             "Each wake has a fresh conversation; use persistent memory for prior preferences. "
             "The events field contains only events since the previous wake. "
-            "Allowed actions are prepare_brief and notify. External actions are forbidden. "
+            "Allowed actions are prepare_brief, notify and ask. External actions are forbidden. "
             "A prepare_brief action needs the current meeting_id, revision, starts_at, requested "
             "headings, and nonempty brief text. A notify action needs nonempty text. "
+            "An ask action needs one question as text; any answer arrives later as a user event. "
+            "The questions field lists what you already asked. "
             "Use a stable idempotency key for each distinct action. Do not repeat an already "
             "completed update. Nothing needs doing after the meeting deadline. "
             "Return ONLY a JSON object matching the schema below. Do not use markdown or citations "
