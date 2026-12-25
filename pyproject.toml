@@ -18,7 +18,7 @@ personal-agent-tools-eval = "personal_agent.evaluation.tools_cli:main"
 
 [project.optional-dependencies]
 eval = [
-    "hud==0.6.24",
+    "hud==0.6.27",
 ]
 
 [build-system]
