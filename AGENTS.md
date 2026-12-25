@@ -75,6 +75,7 @@ make check                      # lint, formatting, types, conventions, unit tes
 make check-integration          # real PostgreSQL and Docker; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
 make check-formal               # TLA+ model of the approval flow (Java 11+), as CI runs it
+python3 scripts/live_check.py   # PAID live memory check; needs Docker and OPENAI_API_KEY
 make docs-architecture          # regenerate diagrams with test PostgreSQL
 make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
@@ -84,7 +85,8 @@ uv run alembic revision --autogenerate --rev-id 0003 -m 'describe the schema cha
 Database integration tests create a fresh database per test. Use a `/postgres`
 maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
-Ordinary CI needs no model key and must not make paid model calls.
+Ordinary CI needs no model key and must not make paid model calls. The live check runs
+in a Claude Code cloud session in the Mote environment, which holds the key.
 
 ## Database migrations
 
