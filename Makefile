@@ -11,7 +11,9 @@ check:
 check-integration:
 	@test -n "$$TEST_DATABASE_URL" || (echo 'Set TEST_DATABASE_URL to a PostgreSQL /postgres maintenance URL'; exit 1)
 	uv run --locked python scripts/check_migrations.py
+	rm -rf test-results/step-logs
 	RUN_SANDBOX_TESTS=1 uv run --locked pytest -m integration --fail-on-skip --junitxml=test-results/integration.xml
+	uv run --locked python formal/approval-flow/check_traces.py test-results/step-logs
 
 check-hud:
 	uv run --locked --extra eval mypy
@@ -19,6 +21,7 @@ check-hud:
 
 check-formal:
 	uv run --locked python formal/approval-flow/check.py --ci
+	uv run --locked python formal/approval-flow/check_traces.py
 
 format:
 	uv run --locked ruff check --fix .

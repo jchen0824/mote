@@ -1,12 +1,15 @@
 import argparse
 import asyncio
+import json
 import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from personal_agent.cli import timestamp
@@ -231,5 +234,49 @@ def test_sdk_conversation_survives_new_engine(database):
             await restored.clear_session()
         finally:
             await replacement.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("dies_at", ["start", "complete"])
+def test_worker_dying_as_it_commits_leaves_the_job_to_the_next_one(database, monkeypatch, dies_at):
+    """The step is already in the step log then, so its transaction decides whether it counts."""
+
+    def last_logged_step():
+        log = Path(os.environ["MOTE_STEP_LOG"])
+        return json.loads(log.read_text().splitlines()[-1])["step"] if log.exists() else None
+
+    async def scenario():
+        engine = create_async_engine(database)
+        successor = create_async_engine(database)
+        commit = AsyncConnection.commit
+
+        async def commit_or_die(connection):
+            if connection.engine is engine and last_logged_step() == dies_at:
+                pid = await connection.scalar(text("SELECT pg_backend_pid()"))
+                async with successor.connect() as other:
+                    # Wait up to 5 seconds for the session to end, so the commit cannot win.
+                    kill = text("SELECT pg_terminate_backend(:pid, 5000)")
+                    assert await other.scalar(kill, {"pid": pid})
+            await commit(connection)
+
+        async def runner(job):
+            return "done"
+
+        try:
+            await enqueue(engine, "Prepare brief", datetime.now(UTC), "brief")
+            with monkeypatch.context() as patch:
+                patch.setattr(AsyncConnection, "commit", commit_or_die)
+                with pytest.raises(DBAPIError):
+                    await run_once(engine, runner)
+            [job] = await list_jobs(successor)
+            assert job["status"] == ("queued" if dies_at == "start" else "running")
+            assert await run_once(successor, runner) == "completed"
+            [job] = await list_jobs(successor)
+            assert job["attempts"] == (1 if dies_at == "start" else 2)
+        finally:
+            await successor.dispose()
+            await engine.dispose()
 
     asyncio.run(scenario())

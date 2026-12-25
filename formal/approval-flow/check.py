@@ -38,13 +38,14 @@ TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 TLA_CACHE = Path.home() / ".cache" / "mote-formal" / f"tla2tools-{TLA_VERSION}.jar"
 
 # The commit at which ApprovalFlow.tla was last confirmed to describe these files.
-SYNC_COMMIT = "879c6f5"
+SYNC_COMMIT = "409caf5"
 COVERED_FILES = (
     "src/personal_agent/control.py",
     "src/personal_agent/worker.py",
     "src/personal_agent/runtime.py",
     "src/personal_agent/store.py",
     "src/personal_agent/models.py",
+    "src/personal_agent/evaluation/tools_cli.py",
 )
 
 
@@ -207,6 +208,30 @@ def write_config(
     path.write_text("\n".join(lines) + "\n")
 
 
+def tlc(jar: Path, work: Path, module: str) -> str:
+    """Run TLC on `module`.tla with `module`.cfg in `work` and return what it printed."""
+    run = subprocess.run(
+        [
+            "java",
+            "-XX:+UseParallelGC",
+            "-cp",
+            str(jar),
+            "tlc2.TLC",
+            "-workers",
+            "auto",
+            "-cleanup",
+            "-config",
+            f"{module}.cfg",
+            f"{module}.tla",
+        ],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return run.stdout + run.stderr
+
+
 def run_tlc(
     jar: Path,
     constants: dict[str, bool],
@@ -219,26 +244,7 @@ def run_tlc(
         work = Path(scratch)
         shutil.copy(HERE / "ApprovalFlow.tla", work)
         write_config(work / "ApprovalFlow.cfg", constants, invariants, temporal, bounds)
-        run = subprocess.run(
-            [
-                "java",
-                "-XX:+UseParallelGC",
-                "-cp",
-                str(jar),
-                "tlc2.TLC",
-                "-workers",
-                "auto",
-                "-cleanup",
-                "-config",
-                "ApprovalFlow.cfg",
-                "ApprovalFlow.tla",
-            ],
-            cwd=work,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        output = run.stdout + run.stderr
+        output = tlc(jar, work, "ApprovalFlow")
         if keep is not None:
             keep.mkdir(parents=True, exist_ok=True)
             (keep / "tlc.out").write_text(output)

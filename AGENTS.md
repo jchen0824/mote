@@ -58,7 +58,7 @@ passing. A check you could not run is listed as unverified, not as passed.
 ```sh
 uv sync --locked                # development dependencies and local package
 make check                      # lint, formatting, types, conventions, unit tests, build
-make check-integration          # real PostgreSQL and Docker; TEST_DATABASE_URL required
+make check-integration          # real PostgreSQL, Docker, Java 11+; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
 make check-formal               # TLA+ model of the approval flow (Java 11+), as CI runs it
 make docs-architecture          # regenerate diagrams with test PostgreSQL
@@ -104,7 +104,7 @@ the models and the revisions disagree.
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
 | Review, merge, and live-check dependency updates | [.agents/skills/dependency-update/SKILL.md](.agents/skills/dependency-update/SKILL.md) |
 | Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
-| Model-check the operator approval flow (TLA+) | [.agents/skills/verify-approval-flow/SKILL.md](.agents/skills/verify-approval-flow/SKILL.md) |
+| Model-check the operator approval flow (TLA+) and check real runs against it | [.agents/skills/verify-approval-flow/SKILL.md](.agents/skills/verify-approval-flow/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## pstack
@@ -128,6 +128,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   `personal-agent init`, never `create_all`. Changing a table means adding a revision
   under `src/personal_agent/migrations/versions`; a shipped revision is not edited.
 - `store.py`: PostgreSQL persistence; `worker.py`: scheduling and runner invocation.
+  Code that commits a change to a job's status, saved run or approvals calls
+  `store.log_step` last in that transaction; `make check-integration` checks the logged
+  steps against `formal/approval-flow/ApprovalFlow.tla`. The log is off unless
+  `MOTE_STEP_LOG` names a file.
   These modules and `models.py` cannot import the CLI, runtime, model SDKs, Docker,
   or HUD. The AST convention check enforces direct import boundaries; it is not
   a security mechanism or a complete transitive dependency analysis.

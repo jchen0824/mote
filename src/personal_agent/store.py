@@ -1,7 +1,9 @@
 import json
+import os
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
+from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
@@ -19,8 +21,9 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy import cast as cast_sql
 from sqlalchemy.dialects.postgresql import JSONB, insert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .models import Job, OperatorDecision, Resume
 
@@ -71,6 +74,54 @@ def arguments_hash(arguments: Mapping[str, object]) -> str:
     return sha256(canonical.encode()).hexdigest()
 
 
+def _append(path: Path, line: str) -> None:
+    with path.open("a") as log:
+        log.write(line)
+
+
+async def log_step(connection: AsyncConnection, job_id: str, step: str, **details: object) -> None:
+    """Append one state change of a job to the file `MOTE_STEP_LOG` names, if it is set.
+
+    Call it last before the commit, while the change still holds its row lock, so one
+    job's steps land in the order they happened. The state is read back from the
+    database, not from what the caller meant to write. A line can outlive its change if
+    the commit then fails, so each names its transaction for `pg_xact_status` to settle.
+    The integration tests set the variable and drop the lines that never committed;
+    formal/approval-flow/check_traces.py then checks every step against the TLA+ model.
+    Arguments appear only as their hash.
+    """
+    path = os.environ.get("MOTE_STEP_LOG")
+    if not path:
+        return
+    status = await connection.scalar(select(jobs.c.status).where(jobs.c.id == job_id))
+    if status is None:
+        return
+    saved = await connection.scalar(
+        select(paused_runs.c.pause_id).where(paused_runs.c.job_id == job_id)
+    )
+    rows = await connection.execute(
+        select(
+            approvals.c.id,
+            approvals.c.pause_id,
+            approvals.c.call_id,
+            approvals.c.tool,
+            approvals.c.arguments_hash,
+            approvals.c.decision,
+        ).where(approvals.c.job_id == job_id)
+    )
+    transaction = await connection.scalar(select(cast_sql(func.pg_current_xact_id(), Text)))
+    line = {
+        "transaction": transaction,
+        "job_id": job_id,
+        "step": step,
+        **details,
+        "status": status,
+        "saved_pause_id": saved,
+        "approvals": [dict(row) for row in rows.mappings()],
+    }
+    _append(Path(path), json.dumps(line) + "\n")
+
+
 async def enqueue(engine: AsyncEngine, prompt: str, due_at: datetime, key: str) -> str:
     if not prompt.strip():
         raise ValueError("Task prompt must contain text")
@@ -114,6 +165,7 @@ async def retry(engine: AsyncEngine, job_id: str) -> None:
         )
         if result.rowcount != 1:
             raise ValueError("Retry requires an existing failed job")
+        await log_step(connection, job_id, "retry")
 
 
 async def paused_run(engine: AsyncEngine, job_id: str) -> Resume | None:

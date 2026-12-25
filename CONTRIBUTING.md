@@ -37,7 +37,9 @@ instance. The role needs `CREATEDB`. Each database-backed test creates a new
 [src/personal_agent/migrations](src/personal_agent/migrations), and drops only the
 database it created. Schema changes land as a new revision, so a test never calls
 `create_all`. The integration gate
-fails when tests skip. Ordinary CI runs deterministic tests with synthetic data;
+fails when tests skip. It ends by checking the job steps the tests logged against the
+approval flow's TLA+ model
+([check_traces.py](formal/approval-flow/check_traces.py)), which needs Java 11 or newer. Ordinary CI runs deterministic tests with synthetic data;
 model-based experiments need a separately configured model and budget.
 
 ## What the repository convention check enforces
