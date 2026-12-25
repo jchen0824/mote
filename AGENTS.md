@@ -45,8 +45,9 @@ Changes to grants, approvals or tool calls follow the
 
 ### Merging your own pull request
 
-The maintainer gives standing approval to squash-merge a pull request you opened for
-a task they gave you, without asking again, when all of these hold on its current head:
+The maintainer gives standing approval to squash-merge a low-risk pull request, such as
+tests or docs, that you opened for a task they gave you, without asking again, when all
+of these hold on its current head:
 
 - The branch is up to date with `main`, and every CI job passed, `formal` included.
 - Codex reviewed that commit (comment `@codex review` after a push if it did not), and
@@ -54,9 +55,10 @@ a task they gave you, without asking again, when all of these hold on its curren
 - The description shows the proof described below, and no review thread is open.
 
 Pin the merge to that head SHA, check that CI passes on `main`, then report what merged.
-Ask first when the change touches grants, approvals or sandbox boundaries, the job queue,
-a migration, CI workflows or rulesets, a grader's pass criteria, or this section: send the
-explainer with the one decision you need, and wait for a yes. Dependency updates follow the
+Ask first when the change is not low-risk. That always includes grants, approvals or
+sandbox boundaries, the job queue, a migration, CI workflows or rulesets, a grader's pass
+criteria, and this section. To ask, send the explainer with the one decision you need, and
+wait for a yes. Dependency updates follow the
 [dependency-update skill](.agents/skills/dependency-update/SKILL.md), which still needs the
 user's instruction to merge. If the user says to wait or wants to review, that wins.
 
