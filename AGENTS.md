@@ -170,6 +170,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   and applied by `denied_argument`, which `invoke_tool` calls as that tool's
   validation: every argument must match a pattern over its whole length, and a
   provider with no pattern takes no argument.
+- `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
+  `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
+  a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.
 - `runtime.py`: Agents SDK, typed event tools, MCP connections, host commands, and
   Docker integration.
   The host connects each `mcp_stdio` server for the length of one job and exposes one

@@ -22,7 +22,7 @@ This PR adds a measurement, not a new memory implementation. Its four-conversati
 sequence gives future changes to memory extraction, consolidation, or storage a
 repeatable retention/revision check. The fresh-workspace control helps establish
 whether the answer depends on persisted state rather than the current prompt.
-The next research steps are repeated trials with usage/cost measurement, broader
+The next research steps are repeated trials, broader
 preferences, and checking that recalled preferences actually guide tool actions.
 A passing synthetic recall trial alone does not make the assistant dependable.
 
@@ -154,8 +154,9 @@ memory extraction; the recall answers provide separate behavioral evidence.
 
 The default is four wakes per arm, with a cooperative 180-second timeout per wake,
 20 task turns, and 20 consolidation turns. SDK cleanup may exceed the timeout.
-Task and memory token/currency totals are not yet instrumented. SDK tracing is
-disabled; model inputs still reach the configured model provider.
+Each arm is also capped at $1 of estimated model cost by default; see
+[usage, cost and the spending cap](evaluation.md#usage-cost-and-the-spending-cap). SDK
+tracing is disabled; model inputs still reach the configured model provider.
 
 This measures exact synthetic preference recall, not prose usefulness, general
 memory quality, prompt-injection resistance, or multi-user isolation. Single trials
@@ -206,7 +207,8 @@ bash scripts/compare_memory.sh origin/main HEAD
 
 The script uses detached checkouts, each revision's runtime and locked
 dependencies, and the same evaluation package from the candidate on both sides.
-This also works when the baseline predates the memory CLI. Seeds 0, 1 and 2
+This also works when the baseline predates the memory CLI, but a live comparison needs a
+baseline whose runtime accepts the spending meter. Seeds 0, 1 and 2
 each run both persistent and reset modes on both commits (12 trials, 48 fresh
 conversations, plus consolidation). Each trial starts with a fresh workspace.
 The default per-wake timeout is 180 seconds. Live calls incur model charges.

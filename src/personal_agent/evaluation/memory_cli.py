@@ -14,6 +14,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from personal_agent.config import Settings
+from personal_agent.metering import Budget, UsageMeter
 from personal_agent.runtime import SandboxRunner
 
 from .cli import provenance, save_report
@@ -28,6 +29,7 @@ from .memory import (
     run_memory_trial,
 )
 from .memory_actor import MEMORY_PROMPT_VERSION, MemoryAnswer, SandboxMemoryActor
+from .spending import add_spending_arguments, model_price, usage_line, usage_report
 
 MODES: tuple[MemoryMode, ...] = ("persistent", "reset")
 
@@ -40,6 +42,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--max-wakes", type=int, default=4)
     result.add_argument("--wake-timeout", type=float, default=180)
+    add_spending_arguments(result)
     result.add_argument("--output-dir", type=Path, default=Path("eval-results"))
     return result
 
@@ -90,6 +93,7 @@ async def execute(args: argparse.Namespace) -> int:
     definition = memory_scenario(args.seed)
     modes = MODES if args.memory == "both" else tuple(m for m in MODES if m == args.memory)
     settings: Settings | None = None
+    price = None
     if args.actor == "sandbox":
         from agents import set_tracing_disabled
 
@@ -101,6 +105,7 @@ async def execute(args: argparse.Namespace) -> int:
         if make_url(url).database == make_url(settings.database_url).database:
             raise ValueError("EVAL_DATABASE_URL must use a different database from DATABASE_URL")
         settings = replace(settings, database_url=url)
+        price = model_price(args, settings.model)
     root = args.output_dir.resolve() / str(uuid4())
     root.mkdir(parents=True, mode=0o700)
     meta = provenance()
@@ -110,6 +115,8 @@ async def execute(args: argparse.Namespace) -> int:
         directory.mkdir(mode=0o700)
         engine = create_async_engine(settings.database_url) if settings else None
         reference = ReferenceMemoryActor()
+        # A new budget per trial, so both memory modes get the same cap.
+        meter = UsageMeter(price, Budget(args.max_cost_usd)) if settings else None
 
         def actor_for_wake(
             index: int,
@@ -117,6 +124,7 @@ async def execute(args: argparse.Namespace) -> int:
             directory: Path = directory,
             mode: MemoryMode = mode,
             reference: ReferenceMemoryActor = reference,
+            meter: UsageMeter | None = meter,
         ) -> MemoryActor:
             if settings and engine:
                 return SandboxMemoryActor(
@@ -125,6 +133,7 @@ async def execute(args: argparse.Namespace) -> int:
                         engine,
                         output_type=MemoryAnswer,
                         resumable=False,
+                        meter=meter,
                     )
                 )
             return reference if mode == "persistent" else ReferenceMemoryActor()
@@ -149,9 +158,9 @@ async def execute(args: argparse.Namespace) -> int:
                 "wake_timeout_seconds": args.wake_timeout,
                 "task_max_turns": 20,
                 "consolidation_max_turns": 20,
+                "max_cost_usd": args.max_cost_usd,
             },
-            "model_usage": None,
-            "usage_note": "Task and memory token/cost totals are not instrumented.",
+            **usage_report(meter),
             "wakes": [],
             "workspace_evidence": [],
         }
@@ -164,8 +173,10 @@ async def execute(args: argparse.Namespace) -> int:
             path: Path = path,
             directory: Path = directory,
             mode: MemoryMode = mode,
+            meter: UsageMeter | None = meter,
         ) -> None:
             report["wakes"].append(asdict(wake))
+            report.update(usage_report(meter))
             if settings:
                 evidence = await asyncio.to_thread(
                     workspace_evidence, workspace_for(directory, mode, wake.index)
@@ -190,6 +201,7 @@ async def execute(args: argparse.Namespace) -> int:
                     max_wakes=args.max_wakes,
                     wake_timeout=args.wake_timeout,
                     on_wake=checkpoint,
+                    meter=meter,
                 )
                 report["hud_reward"] = hud_reward
             else:
@@ -199,16 +211,22 @@ async def execute(args: argparse.Namespace) -> int:
                     max_wakes=args.max_wakes,
                     wake_timeout=args.wake_timeout,
                     on_wake=checkpoint,
+                    meter=meter,
                 )
             report["status"] = result.status
             report["result"] = asdict(result)
             report.pop("wakes")
             exit_code = max(exit_code, int(result.status != "completed"))
-            print(f"{mode}: {result.status}, correct={result.metrics.correct_probes}/2", flush=True)
+            print(
+                f"{mode}: {result.status}, correct={result.metrics.correct_probes}/2"
+                f"{usage_line(meter)}",
+                flush=True,
+            )
         except Exception as exc:
             report["status"], report["error"] = "failed", type(exc).__name__
             exit_code = 1
         finally:
+            report.update(usage_report(meter))
             # The private fixture is persisted for reproducibility, never passed to the actor.
             report["expected"] = {"initial": definition.initial, "revised": definition.revised}
             save_report(path, report)

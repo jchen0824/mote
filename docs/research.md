@@ -126,7 +126,7 @@ Hosted traces require an intentional decision about what data is uploaded.
 4. Done: pinned HUD adapter verified locally against the same episode.
 5. Done: [preference retention/revision experiment](memory-evaluation.md) with
    identical hidden-answer recall prompts and a fresh-workspace control.
-6. Next: usage instrumentation, repeated model trials and uncertainty, richer
+6. Next: repeated model trials and uncertainty, richer
    proactive scenarios, blinded usefulness review, then optional hosted execution.
 
 ## Sources inspected on November 16, 2026
