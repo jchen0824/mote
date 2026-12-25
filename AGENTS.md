@@ -30,19 +30,35 @@ naming an AI model and no "Generated with" line in descriptions.
 Publishing, releases, deployment, and repository administration require the user's
 instruction; implementing a feature does not imply those actions.
 
+Changes to grants, approvals or tool calls follow the
+[security principles](docs/SECURITY.md).
+
+### Reviews and explainers
+
+- Call a pull request ready only when it meets the merge conditions below. Watch for
+  Codex's comments yourself; don't wait for the user to pass them on.
+- After the first review round, review only what changed since the last one.
+- Stop after three review rounds. Say what keeps coming back and suggest a different
+  approach.
+- Match the explainer to the change: none for a dependency bump, five lines for a small
+  pull request, and a full explain-diff page with a quiz for new behavior or design.
+
 ### Merging your own pull request
 
-The maintainer gives standing approval to squash-merge a pull request you opened for
-a task they gave you, without asking again, when all of these hold on its current head:
+The maintainer gives standing approval to squash-merge a low-risk pull request, such as
+tests or docs, that you opened for a task they gave you, without asking again, when all
+of these hold on its current head:
 
 - The branch is up to date with `main`, and every CI job passed, `formal` included.
 - Codex reviewed that commit (comment `@codex review` after a push if it did not), and
   every finding is fixed or answered with a reason.
 - The description shows the proof described below, and no review thread is open.
 
-Pin the merge to that head SHA, then check that CI passes on `main`. Ask first when the
-change touches grants, approvals or sandbox boundaries, a migration, CI workflows or
-rulesets, a grader's pass criteria, or this section. Dependency updates follow the
+Pin the merge to that head SHA, check that CI passes on `main`, then report what merged.
+Ask first when the change is not low-risk. That always includes grants, approvals or
+sandbox boundaries, the job queue, a migration, CI workflows or rulesets, a grader's pass
+criteria, and this section. To ask, send the explainer with the one decision you need, and
+wait for a yes. Dependency updates follow the
 [dependency-update skill](.agents/skills/dependency-update/SKILL.md), which still needs the
 user's instruction to merge. If the user says to wait or wants to review, that wins.
 
