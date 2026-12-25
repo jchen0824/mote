@@ -29,6 +29,7 @@ build-backend = "hatchling.build"
 dev = [
     "mypy>=1.19,<3",
     "pytest>=9,<10",
+    "pytest-xdist>=3.8,<4",
     "ruff>=0.17,<0.18",
     "types-docker>=7.2.0.20261102",
 ]
