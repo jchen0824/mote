@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 from datetime import UTC, datetime
+from functools import partial
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -10,7 +11,7 @@ from . import control
 from .config import Settings
 from .runtime import SandboxRunner
 from .schema import migrate
-from .store import enqueue, list_jobs, retry
+from .store import enqueue, list_jobs, record_answer, retry
 from .tools import load_registry
 from .worker import run_once
 
@@ -125,7 +126,12 @@ async def execute(args: argparse.Namespace) -> None:
             print("Task queued")
         elif args.command == "work":
             # Load the registry before the loop so a bad config fails at startup.
-            runner = SandboxRunner(settings, engine, tools=load_registry(settings.tools_path))
+            runner = SandboxRunner(
+                settings,
+                engine,
+                tools=load_registry(settings.tools_path),
+                on_answer=partial(record_answer, engine),
+            )
             while True:
                 worked = await run_once(engine, runner)
                 if args.once:

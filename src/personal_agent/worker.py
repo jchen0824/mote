@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Callable
 from typing import Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import Connection, delete, func, select, text, update
+from sqlalchemy import Connection, case, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -16,6 +16,8 @@ WORKSPACE_LOCK = 734921012
 async def run_once(
     engine: AsyncEngine, runner: Callable[[Job], Awaitable[str | Paused]]
 ) -> Literal["completed", "waiting_approval"] | None:
+    # The runner may save the answer early with store.record_answer. The lock is still held
+    # until the runner returns, so the next job starts only after memory is on disk.
     async with engine.connect() as connection:
         # Closing the physical session releases its lock even on cancellation.
         await connection.run_sync(Connection.detach)
@@ -55,10 +57,15 @@ async def run_once(
         try:
             result = await runner(job)
         except Exception as error:
+            # A job whose answer is already saved stays completed: only its memory or
+            # snapshot failed, and running it again would repeat its effects.
             await connection.execute(
                 update(jobs)
                 .where(jobs.c.id == job["id"])
-                .values(status="failed", error=type(error).__name__)
+                .values(
+                    status=case((jobs.c.status == "completed", "completed"), else_="failed"),
+                    error=type(error).__name__,
+                )
             )
             await connection.commit()
             raise

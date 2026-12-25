@@ -183,6 +183,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
+  With `on_answer` set, as `personal-agent work` does, the runner hands over the answer
+  before memory generation and `store.record_answer` completes the job; the worker holds
+  the workspace lock until memory and the snapshot are saved. Evaluations leave it unset
+  and wait for memory.
   Any tool with `approval = "always"`, built-in, MCP or host CLI, pauses the run
   before the call. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,

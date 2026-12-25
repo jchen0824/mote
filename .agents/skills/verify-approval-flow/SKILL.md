@@ -78,7 +78,7 @@ say why in its comment. Never weaken a property to make a run pass.
 | `ModelCallsApprovalTool` | the model's tool call; `runtime.build_tools` sets `needs_approval=True` for `approval = "always"`; `models.Paused` refuses a call id twice in one pause (a failed run, `RunRaises`) |
 | `SdkInvokesTool`, `ToolAllowed` | the tool takes `approved[context.tool_call_id]` once (`take_approval`) and calls `control.invoke_tool(..., approval_id=...)` → `_decide` / `_decide_plain` → `_approved` and the `status != "running"` check, on a pooled connection |
 | `WorkerSavesPause` | `worker._pause`: a new `pause_id` on the saved run and new rows with new UUIDs (`PauseKeysByCallId` FALSE); the old code upserted on `(job_id, call_id)` |
-| `WorkerCompletes`, `RunRaises` | the end of `worker.run_once` |
+| `WorkerCompletes`, `RunRaises` | `store.record_answer`, and the end of `worker.run_once`, which repeats that write or keeps an answered job `completed` when saving its workspace fails |
 | `WorkerDies`, `SessionLost`, `OrphanedRunEnds` | a crashed worker, and AGENTS.md's "a database disconnect can release ownership before execution stops" |
 | `OperatorRetries` | `store.retry` |
 | `OperatorDecides`, `OperatorReads`/`OperatorWrites` | `control.decide_approval` on an approval UUID, atomic under the job row lock, split in two without it |

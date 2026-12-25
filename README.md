@@ -225,7 +225,9 @@ the entire data directory together. Treat both as private user data.
 
 All jobs use one personal workspace. Workers serialize through a database advisory
 lock. Restarting the worker recovers a task left in `running`. Successful jobs are
-excluded from subsequent runs. Recovery can repeat an interrupted model invocation
+excluded from subsequent runs. A task completes when its answer is saved, before
+memory is updated, so a worker stopped during that update loses the update, not the
+answer, and the task does not run again. Recovery can repeat an interrupted model invocation
 or workspace edit. External exactly-once delivery is a future connector concern.
 A lost database connection can release the lock before sandbox execution stops,
 so this starter requires a single deployed worker for live use.
@@ -236,7 +238,10 @@ support before moving workers. The sandbox has networking disabled and exposes
 filesystem and shell tools. The host SDK makes model requests and holds the API key.
 `OPENAI_MODEL` is used for the task, memory extraction, and memory consolidation.
 Consolidation allows up to 20 agent turns and adds model calls and latency after
-the task response. The pinned SDK logs memory-generation errors without necessarily
+the task response. `personal-agent jobs` shows the answer as soon as the task responds.
+The worker keeps the workspace until memory and the snapshot are saved, so the next
+task starts after that. If saving the workspace fails, the job stays `completed`, its
+`error` names the failure, and the worker stops. The pinned SDK logs memory-generation errors without necessarily
 failing the task, so a completed job alone does not prove memory was saved.
 
 ## Current scope

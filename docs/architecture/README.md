@@ -76,8 +76,10 @@ flowchart LR
    hours. An accepted notification creates a local outbox record. External
    delivery is outside the prototype. Each accepted effect and its audit entry
    commit together.
-5. **Finish and inspect.** Closing the sandbox runs memory consolidation and
-   snapshot persistence. The worker saves the job result. Use `personal-agent jobs`
+5. **Finish and inspect.** The runner hands over the answer and the job is marked
+   completed. Closing the sandbox then runs memory consolidation and snapshot
+   persistence. The worker holds the workspace lock until both finish, so the next
+   job starts with the updated memory. Use `personal-agent jobs`
    to check execution and `personal-agent activity` to see what actually changed.
    A completed job can still have a denied tool attempt or a failed memory update.
 
