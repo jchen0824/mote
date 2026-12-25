@@ -175,6 +175,9 @@ from Cursor's public `cursor/plugins` marketplace) through
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes
   the same Make targets. CI runs checks; GitHub branch rules make them merge gates.
 - `tests/`: ordinary tests plus explicitly marked PostgreSQL/Docker integration tests.
+  `test_job_states.py` runs random orders of events, decisions and crashes on the real
+  worker; see [what it covers](docs/state-tests.md). When you add a job status or a step
+  that changes one, add it there.
 - `.agent-data/`, `.env*` except `.env.example`, and evaluation outputs stay untracked.
   The filename check is not a general secret scanner.
 

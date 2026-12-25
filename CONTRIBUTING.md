@@ -63,7 +63,10 @@ a general secret scanner, a runtime permission system, or branch protection.
 
 Create a branch such as `feat/event-policy` or `fix/memory-recovery`. Keep each PR
 focused. Add regression tests for changed behavior, update affected documentation,
-and include evidence and limitations in the PR template. Use Conventional Commits:
+and include evidence and limitations in the PR template. The integration gate also
+tries [random orders of job steps](docs/state-tests.md), new ones on every run, so it can
+find an older bug on a PR that did not cause it; the failure prints the steps to replay.
+Use Conventional Commits:
 `type(scope): lower-case summary`, at most 72 characters, with no trailing period.
 Scopes are optional; useful scopes include `runtime`, `memory`, `evals`, and `ci`.
 CI checks the title and all non-merge commit subjects. Commits and PR
