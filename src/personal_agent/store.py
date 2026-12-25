@@ -15,6 +15,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    delete,
     func,
     select,
     update,
@@ -103,6 +104,27 @@ async def list_jobs(engine: AsyncEngine) -> list[Job]:
     async with engine.connect() as connection:
         rows = await connection.execute(select(jobs).order_by(jobs.c.due_at))
         return [cast(Job, dict(row)) for row in rows.mappings()]
+
+
+async def record_answer(engine: AsyncEngine, job: Job, answer: str) -> None:
+    """Complete a job as soon as its answer exists, while its worker updates memory.
+
+    `job` is the row as the worker read it, before it counted this attempt. If another
+    worker has started the job since, this attempt no longer owns it and saves nothing.
+    """
+    async with engine.begin() as connection:
+        saved = await connection.execute(
+            update(jobs)
+            .where(
+                jobs.c.id == job["id"],
+                jobs.c.status == "running",
+                jobs.c.attempts == job["attempts"] + 1,
+            )
+            .values(status="completed", result=answer)
+        )
+        if saved.rowcount != 1:
+            raise RuntimeError("This attempt no longer owns the job")
+        await connection.execute(delete(paused_runs).where(paused_runs.c.job_id == job["id"]))
 
 
 async def retry(engine: AsyncEngine, job_id: str) -> None:
