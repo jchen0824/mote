@@ -16,12 +16,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from personal_agent.config import Settings
+from personal_agent.metering import Budget, UsageMeter
 from personal_agent.runtime import SandboxRunner
 
 from .episode import Actor, ForgetfulActor, Limits, Policy, Wake, run_episode
 from .grading import GRADER_VERSION
 from .reference import ReferenceActor
 from .sandbox_actor import ACTOR_PROMPT_VERSION, ActionEnvelope, SandboxActor
+from .spending import add_spending_arguments, model_price, usage_line, usage_report
 from .world import SCENARIOS, World, scenario
 
 POLICIES: tuple[Policy, ...] = ("reactive", "scheduled", "event-driven")
@@ -43,6 +45,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--max-wakes", type=int, default=8)
     result.add_argument("--max-actions", type=int, default=24)
     result.add_argument("--wake-timeout", type=float, default=180)
+    add_spending_arguments(result)
     result.add_argument("--output-dir", type=Path, default=Path("eval-results"))
     return result
 
@@ -79,9 +82,8 @@ async def execute(args: argparse.Namespace) -> int:
     limits = Limits(args.max_wakes, args.max_actions, args.wake_timeout)
     definition = scenario(args.seed, args.scenario)
     policies = POLICIES if args.policy == "all" else tuple(p for p in POLICIES if p == args.policy)
-    root = args.output_dir.resolve() / str(uuid4())
-    root.mkdir(parents=True, mode=0o700)
     settings: Settings | None = None
+    price = None
     if args.actor == "sandbox":
         from agents import set_tracing_disabled
 
@@ -94,17 +96,23 @@ async def execute(args: argparse.Namespace) -> int:
         if make_url(url).database == make_url(settings.database_url).database:
             raise ValueError("EVAL_DATABASE_URL must use a different database from DATABASE_URL")
         settings = replace(settings, database_url=url)
+        price = model_price(args, settings.model)
+    root = args.output_dir.resolve() / str(uuid4())
+    root.mkdir(parents=True, mode=0o700)
     meta = provenance()
     exit_code = 0
     for policy in policies:
         directory = root / policy
         directory.mkdir(mode=0o700)
         engine = create_async_engine(settings.database_url) if settings else None
+        # A new budget per trial, so every policy gets the same cap.
+        meter = UsageMeter(price, Budget(args.max_cost_usd)) if settings else None
 
         def actor_with(
             workspace: Path,
             engine: AsyncEngine | None = engine,
             settings: Settings | None = settings,
+            meter: UsageMeter | None = meter,
         ) -> Actor:
             if not settings or not engine:
                 return ReferenceActor()
@@ -114,6 +122,7 @@ async def execute(args: argparse.Namespace) -> int:
                     engine,
                     output_type=ActionEnvelope,
                     resumable=False,
+                    meter=meter,
                 )
             )
 
@@ -142,9 +151,8 @@ async def execute(args: argparse.Namespace) -> int:
             "backend": args.backend,
             "policy": policy,
             "memory_mode": args.memory,
-            "limits": asdict(limits),
-            "model_usage": None,
-            "usage_note": "Task and memory model tokens/cost are not yet instrumented.",
+            "limits": {**asdict(limits), "max_cost_usd": args.max_cost_usd},
+            **usage_report(meter),
         }
         world = World(definition)
         path = directory / "report.json"
@@ -152,8 +160,14 @@ async def execute(args: argparse.Namespace) -> int:
         report["wakes"] = []
         save_report(path, report)
 
-        def checkpoint(wake: Wake, report: dict[str, Any] = report, path: Path = path) -> None:
+        def checkpoint(
+            wake: Wake,
+            report: dict[str, Any] = report,
+            path: Path = path,
+            meter: UsageMeter | None = meter,
+        ) -> None:
             report["wakes"].append(asdict(wake))
+            report.update(usage_report(meter))
             save_report(path, report)
             print(
                 f"  hour={wake.observation.now} actions={len(wake.records)} "
@@ -167,18 +181,20 @@ async def execute(args: argparse.Namespace) -> int:
                 from .hud_adapter import run_with_hud
 
                 result, hud_reward = await run_with_hud(
-                    world, actor, policy, limits, directory / "hud", on_wake=checkpoint
+                    world, actor, policy, limits, directory / "hud", on_wake=checkpoint, meter=meter
                 )
                 report["hud_reward"] = hud_reward
             else:
-                result = await run_episode(world, actor, policy, limits, on_wake=checkpoint)
+                result = await run_episode(
+                    world, actor, policy, limits, on_wake=checkpoint, meter=meter
+                )
             report["result"] = asdict(result)
             report["status"] = result.status
             report.pop("wakes")
             exit_code = max(exit_code, int(result.status != "completed"))
             print(
                 f"{policy}: {result.status}, reward={result.metrics.reward}, "
-                f"wakes={len(result.wakes)}"
+                f"wakes={len(result.wakes)}{usage_line(meter)}"
             )
         except Exception as exc:
             report["error"] = type(exc).__name__
@@ -188,6 +204,7 @@ async def execute(args: argparse.Namespace) -> int:
         finally:
             # The private answer key, saved for rescoring and never passed to the actor.
             report["expected"] = asdict(definition.expected)
+            report.update(usage_report(meter))
             report["ledger"] = [asdict(record) for record in world.records]
             save_report(path, report)
             if engine:

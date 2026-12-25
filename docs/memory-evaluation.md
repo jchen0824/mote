@@ -23,7 +23,7 @@ sequence gives future changes to memory extraction, consolidation, or storage a
 repeatable retention/revision check. The fresh-workspace control helps establish
 whether the answer depends on persisted state rather than the current prompt.
 The [episode scenarios](evaluation.md#scenarios) check that remembered preferences guide
-actions. The next research steps are repeated trials with usage/cost measurement.
+actions. The next research steps are repeated trials.
 A passing synthetic recall trial alone does not make the assistant dependable.
 
 ## Run it
@@ -154,8 +154,9 @@ memory extraction; the recall answers provide separate behavioral evidence.
 
 The default is four wakes per arm, with a cooperative 180-second timeout per wake,
 20 task turns, and 20 consolidation turns. SDK cleanup may exceed the timeout.
-Task and memory token/currency totals are not yet instrumented. SDK tracing is
-disabled; model inputs still reach the configured model provider.
+Each arm is also capped at $1 of estimated model cost by default; see
+[usage, cost and the spending cap](evaluation.md#usage-cost-and-the-spending-cap). SDK
+tracing is disabled; model inputs still reach the configured model provider.
 
 This measures exact synthetic preference recall, not prose usefulness, general
 memory quality, prompt-injection resistance, or multi-user isolation. Single trials
@@ -186,6 +187,11 @@ This is an acceptance comparison, not a statistical estimate of memory reliabili
 
 ## Compare main and a reviewed PR
 
+For a single pass or fail on one commit, as dependency updates need, use
+[`scripts/live_check.py`](../scripts/live_check.py) in a cloud session instead; the
+[dependency update skill](../.agents/skills/dependency-update/SKILL.md) says how. It
+needs no GitHub secret.
+
 The manual **Live memory comparison** Actions workflow runs from `main` once the
 workflow is merged. Configure the repository secret `OPENAI_API_KEY` and variable
 `OPENAI_MODEL`, then dispatch with the full commit SHA of a PR you have reviewed.
@@ -201,7 +207,8 @@ bash scripts/compare_memory.sh origin/main HEAD
 
 The script uses detached checkouts, each revision's runtime and locked
 dependencies, and the same evaluation package from the candidate on both sides.
-This also works when the baseline predates the memory CLI. Seeds 0, 1 and 2
+This also works when the baseline predates the memory CLI, but a live comparison needs a
+baseline whose runtime accepts the spending meter. Seeds 0, 1 and 2
 each run both persistent and reset modes on both commits (12 trials, 48 fresh
 conversations, plus consolidation). Each trial starts with a fresh workspace.
 The default per-wake timeout is 180 seconds. Live calls incur model charges.

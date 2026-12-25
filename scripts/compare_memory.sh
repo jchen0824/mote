@@ -21,6 +21,10 @@ git worktree add --quiet --detach "$scratch/pr" "$candidate"
 # Both targets run the candidate's complete evaluation package, including provenance helpers.
 rm -rf "$scratch/main/src/personal_agent/evaluation"
 cp -R "$scratch/pr/src/personal_agent/evaluation" "$scratch/main/src/personal_agent/"
+# The evaluation package imports the spending meter, which an older baseline lacks.
+if [[ ! -e "$scratch/main/src/personal_agent/metering.py" ]]; then
+  cp "$scratch/pr/src/personal_agent/metering.py" "$scratch/main/src/personal_agent/"
+fi
 echo "Comparison reports: $out"
 for side in main pr; do
   (cd "$scratch/$side" && uv sync --locked --extra eval)

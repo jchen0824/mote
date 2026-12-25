@@ -502,7 +502,7 @@ def test_cli_reset_gives_each_sandbox_wake_its_own_workspace(
     monkeypatch.setattr(cli, "SandboxRunner", FakeRunner)
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
-    monkeypatch.setenv("OPENAI_MODEL", "fake")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-6-luna")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@localhost/production")
     monkeypatch.setenv("EVAL_DATABASE_URL", "postgresql+asyncpg://u:p@localhost/evaluation")
     args = cli.parser().parse_args(
