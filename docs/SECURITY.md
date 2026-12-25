@@ -48,6 +48,11 @@ in the TLA+ model.
 **One call holds.** `_approved` matches the approval's own id, job, tool and arguments, so an
 approval never lets through another call, even an identical one.
 
+**What the operator sees is what runs.** PostgreSQL cannot store a NUL character or half of a
+surrogate pair, so Mote replaces them with U+FFFD, and NaN or infinity with null. It does this
+before saving the request and again before checking and running the call, so the arguments
+approved, run and recorded are the same.
+
 **Once holds only within one run.** `take_approval` in
 [runtime.py](../src/personal_agent/runtime.py) hands each approval out once per resumed run,
 but nothing in the database marks it as used. If the run fails or its worker dies after the
@@ -59,7 +64,9 @@ call, the next attempt resumes from the same pause with the same approval:
 
 Tests: `test_identical_calls_are_approved_and_denied_one_by_one` and
 `test_a_resumed_tool_uses_its_approval_once` in
-[test_approvals.py](../tests/test_approvals.py). No test covers a second attempt.
+[test_approvals.py](../tests/test_approvals.py), and
+`test_the_operator_approves_the_arguments_that_run` in
+[test_unstorable_text.py](../tests/test_unstorable_text.py). No test covers a second attempt.
 
 ## 4. A denied call stays denied, even if the same request comes back
 
