@@ -30,6 +30,29 @@ naming an AI model and no "Generated with" line in descriptions.
 Publishing, releases, deployment, and repository administration require the user's
 instruction; implementing a feature does not imply those actions.
 
+### Merging your own pull request
+
+The maintainer gives standing approval to squash-merge a pull request you opened for
+a task they gave you, without asking again, when all of these hold on its current head:
+
+- The branch is up to date with `main`, and every CI job passed, `formal` included.
+- Codex reviewed that commit (comment `@codex review` after a push if it did not), and
+  every finding is fixed or answered with a reason.
+- The description shows the proof described below, and no review thread is open.
+
+Pin the merge to that head SHA, then check that CI passes on `main`. Ask first when the
+change touches grants, approvals or sandbox boundaries, a migration, CI workflows or
+rulesets, a grader's pass criteria, or this section. Dependency updates follow the
+[dependency-update skill](.agents/skills/dependency-update/SKILL.md), which still needs the
+user's instruction to merge. If the user says to wait or wants to review, that wins.
+
+### Proof before "done"
+
+Say a change is done only after you ran it and saw the result. Name the command and its
+result, and link the passing CI run for the current head. For a CLI or behavior change,
+show the output of the command a user would run; for a bug fix, show the failing case now
+passing. A check you could not run is listed as unverified, not as passed.
+
 ## Commands
 
 ```sh
