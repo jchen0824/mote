@@ -73,8 +73,8 @@ user's answer is delivered only if the agent asked before the answer's hour.
 `--memory reset` is the control: every wake gets a fresh actor and workspace. The
 reference actor then fails every scenario except `quiet-week`. A model can do better than
 that, because the previous brief shows it the headings: with no memory at all, it can pass
-`night-move-wait` by following the ordinary quiet hours. Read that scenario only together
-with `night-move-urgent`. Whether a model does better with memory needs live runs of both
+`meeting-moved`, and `night-move-wait` by also following the ordinary quiet hours. Neither
+shows memory alone; read `night-move-wait` together with `night-move-urgent`. Whether a model does better with memory needs live runs of both
 modes.
 The actions are the episode's simulated ones, not registry tools.
 
