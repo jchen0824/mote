@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control, runtime
 from personal_agent.models import Paused, PendingCall
-from personal_agent.store import enqueue, list_jobs, retry, storable_json
+from personal_agent.store import enqueue, list_jobs, record_answer, retry, storable_json
 from personal_agent.tools import load_registry
 from personal_agent.worker import run_once
 
@@ -90,8 +90,9 @@ def test_a_tool_that_answers_with_nul_is_recorded_and_not_called_again(database,
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("early", [False, True], ids=["after-memory", "before-memory"])
 @pytest.mark.parametrize("bad", UNSTORABLE)
-def test_an_answer_that_cannot_be_stored_does_not_stop_the_queue(database, bad):
+def test_an_answer_that_cannot_be_stored_does_not_stop_the_queue(database, bad, early):
     async def scenario():
         engine = create_async_engine(database)
         try:
@@ -99,7 +100,10 @@ def test_an_answer_that_cannot_be_stored_does_not_stop_the_queue(database, bad):
             await enqueue(engine, "Second", datetime.now(UTC), "second")
 
             async def runner(job):
-                return f"{job['prompt']}{bad}"
+                answer = f"{job['prompt']}{bad}"
+                if early:
+                    await record_answer(engine, job, answer)
+                return answer
 
             assert await run_once(engine, runner) == "completed"
             assert await run_once(engine, runner) == "completed"

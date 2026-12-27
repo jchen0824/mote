@@ -203,7 +203,7 @@ async def record_answer(engine: AsyncEngine, job: Job, answer: str) -> None:
                 jobs.c.status == "running",
                 jobs.c.attempts == job["attempts"] + 1,
             )
-            .values(status="completed", result=answer)
+            .values(status="completed", result=storable_text(answer))
         )
         if saved.rowcount != 1:
             raise RuntimeError("This attempt no longer owns the job")
