@@ -22,7 +22,9 @@ external delivery, webhooks, automatic follow-up tools, and a user interface are
 increments. SDK tracing is disabled for this starter.
 
 Execution is at least once. A crash after a model action can cause work to repeat.
-The database holds one result per job. Future external actions need idempotency and
+The database holds one result per job.
+An answer is saved before memory generation, and the workspace lock is released after it.
+A crash in between loses that memory update instead of repeating the job's effects. Future external actions need idempotency and
 reconciliation at the connector boundary. Concurrent workers on different hosts must
 share the same persistent workspace/snapshot storage or use a remote sandbox provider.
 
