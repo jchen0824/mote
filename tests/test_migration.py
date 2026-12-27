@@ -198,8 +198,10 @@ def test_migrating_an_upgraded_database_changes_nothing(database):
 
 
 @pytest.mark.integration
-def test_pre_alembic_database_is_stamped_and_keeps_its_notify_grant(database):
+def test_pre_alembic_database_is_stamped_and_keeps_its_notify_grant(database, monkeypatch):
     """An untracked database created before grants existed upgrades in place."""
+    # Its jobs are inserted already running, so their steps do not start where the model does.
+    monkeypatch.delenv("MOTE_STEP_LOG")
 
     async def scenario():
         engine = create_async_engine(database)

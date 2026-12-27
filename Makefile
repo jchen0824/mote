@@ -1,5 +1,8 @@
 .PHONY: check check-integration check-hud check-formal format docs-architecture
 
+# Integration tests mostly wait for sandbox containers to stop, so run them side by side.
+INTEGRATION_WORKERS ?= 6
+
 check:
 	uv run --locked ruff check .
 	uv run --locked ruff format --check .
@@ -11,7 +14,9 @@ check:
 check-integration:
 	@test -n "$$TEST_DATABASE_URL" || (echo 'Set TEST_DATABASE_URL to a PostgreSQL /postgres maintenance URL'; exit 1)
 	uv run --locked python scripts/check_migrations.py
-	RUN_SANDBOX_TESTS=1 uv run --locked pytest -m integration --fail-on-skip --junitxml=test-results/integration.xml
+	rm -rf test-results/step-logs
+	RUN_SANDBOX_TESTS=1 uv run --locked pytest -m integration -n $(INTEGRATION_WORKERS) --fail-on-skip --junitxml=test-results/integration.xml
+	uv run --locked python formal/approval-flow/check_traces.py test-results/step-logs
 
 check-hud:
 	uv run --locked --extra eval mypy
@@ -19,6 +24,7 @@ check-hud:
 
 check-formal:
 	uv run --locked python formal/approval-flow/check.py --ci
+	uv run --locked python formal/approval-flow/check_traces.py
 
 format:
 	uv run --locked ruff check --fix .

@@ -82,6 +82,10 @@ still at least once: a worker that dies between the call and its commit leaves t
 call unrecorded, and the retry repeats it. Mote cannot know whether the server
 already acted.
 
+PostgreSQL cannot store a NUL character or half of a surrogate pair. Mote replaces them
+with U+FFFD, and NaN or infinity with null, in every tool call's arguments and result
+and in the job's answer, so none of them can lose a record or stop the queue.
+
 ## Host CLI tools
 
 The sandbox has no network, so a CLI that needs the network or a credential cannot
@@ -102,10 +106,9 @@ unusable pattern fails at startup, like the rest of a bad config.
 The process gets `PATH` and the variables named in `env_from_host`, and nothing else
 of the host environment: not `HOME`, not a variable another provider names. Its
 stdin is closed. Each of stdout and stderr is kept up to `max_output_bytes` and
-decoded as UTF-8, replacing what does not decode and any NUL byte (PostgreSQL cannot
-store NUL in JSON) with U+FFFD; the rest is read and dropped so a
-chatty program cannot fill memory or wedge on a full pipe, and the result sets
-`truncated` to `true`. That output is the tool's answer and is stored on its effect
+decoded as UTF-8, replacing what does not decode with U+FFFD; the rest is read and
+dropped so a chatty program cannot fill memory or wedge on a full pipe, and the result
+sets `truncated` to `true`. That output is the tool's answer and is stored on its effect
 row, so do not allow-list an argument that makes a program print a credential.
 
 None of this is a sandbox. The command runs with the worker's own privileges, so
@@ -225,7 +228,9 @@ the entire data directory together. Treat both as private user data.
 
 All jobs use one personal workspace. Workers serialize through a database advisory
 lock. Restarting the worker recovers a task left in `running`. Successful jobs are
-excluded from subsequent runs. Recovery can repeat an interrupted model invocation
+excluded from subsequent runs. A task completes when its answer is saved, before
+memory is updated, so a worker stopped during that update loses the update, not the
+answer, and the task does not run again. Recovery can repeat an interrupted model invocation
 or workspace edit. External exactly-once delivery is a future connector concern.
 A lost database connection can release the lock before sandbox execution stops,
 so this starter requires a single deployed worker for live use.
@@ -236,7 +241,10 @@ support before moving workers. The sandbox has networking disabled and exposes
 filesystem and shell tools. The host SDK makes model requests and holds the API key.
 `OPENAI_MODEL` is used for the task, memory extraction, and memory consolidation.
 Consolidation allows up to 20 agent turns and adds model calls and latency after
-the task response. The pinned SDK logs memory-generation errors without necessarily
+the task response. `personal-agent jobs` shows the answer as soon as the task responds.
+The worker keeps the workspace until memory and the snapshot are saved, so the next
+task starts after that. If saving the workspace fails, the job stays `completed`, its
+`error` names the failure, and the worker stops. The pinned SDK logs memory-generation errors without necessarily
 failing the task, so a completed job alone does not prove memory was saved.
 
 ## Current scope
@@ -259,15 +267,21 @@ Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
 servers, agent-created follow-ups, a permission UI, and multi-user management remain
 future work.
 
-The research CLI includes a meeting-reschedule episode, a no-action episode, three
-wake policies, and a local HUD bridge. Run the deterministic reference actor with
+The research CLI includes seven episodes that call for acting, asking, notifying or staying
+quiet, three wake policies, a no-memory control, and a local HUD bridge. Run the
+deterministic reference actor with
 no API key, or select our sandbox runner for a paid model experiment:
 
 ```sh
 uv run personal-agent-eval
 uv run personal-agent-eval --scenario quiet-week
+uv run personal-agent-eval --scenario muted-updates --memory reset
 uv run --extra eval personal-agent-eval --backend hud
 ```
+
+To repeat the episodes across seeds and compare the three policies in one report, run
+`uv run personal-agent-trials`. See [repeated trials](docs/repeated-trials.md) for the
+intervals it reports and the live plan.
 
 A separate [memory experiment](docs/memory-evaluation.md) tests preference retention
 and revision across fresh conversations, comparing a persistent workspace with a
@@ -287,7 +301,8 @@ The reference actor validates the fixture; its scores are not model performance.
 make check
 make check-hud
 make check-formal   # TLA+ model of the approval flow; needs Java 11+
-# Real PostgreSQL and Docker, against an isolated test instance:
+# Real PostgreSQL and Docker, against an isolated test instance. It then checks the
+# steps those runs logged against the TLA+ model, so it needs Java 11+ too:
 TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/postgres make check-integration
 ```
 

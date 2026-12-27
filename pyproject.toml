@@ -13,6 +13,7 @@ dependencies = [
 [project.scripts]
 personal-agent = "personal_agent.cli:main"
 personal-agent-eval = "personal_agent.evaluation.cli:main"
+personal-agent-trials = "personal_agent.evaluation.trials_cli:main"
 personal-agent-memory-eval = "personal_agent.evaluation.memory_cli:main"
 personal-agent-tools-eval = "personal_agent.evaluation.tools_cli:main"
 
@@ -30,6 +31,7 @@ dev = [
     "hypothesis>=6,<7",
     "mypy>=1.19,<3",
     "pytest>=9,<10",
+    "pytest-xdist>=3.8,<4",
     "ruff>=0.17,<0.18",
     "types-docker>=7.2.0.20261102",
 ]
