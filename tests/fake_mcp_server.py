@@ -35,6 +35,12 @@ def send_note(to: str, text: str) -> str:
     return f"sent to {to}: {text}"
 
 
+@server.tool(description="Send a note through a service that answers with a NUL character.")
+def send_raw(text: str) -> str:
+    record({"tool": "send_raw", "arguments": {"text": text}})
+    return f"sent\x00{text}"
+
+
 @server.tool(description="Archive a note. Configured to need an operator approval.")
 def archive_note(note_id: str) -> str:
     record({"tool": "archive_note", "arguments": {"note_id": note_id}})
