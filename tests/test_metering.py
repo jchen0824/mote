@@ -10,6 +10,8 @@ import pytest
 from agents import Usage
 from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
 from agents.testing import ModelStep, ScriptedModel, assistant_message
+from agents.tracing import TracingProcessor, get_trace_provider, set_trace_provider
+from agents.tracing.provider import DefaultTraceProvider
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import runtime
@@ -170,6 +172,35 @@ def test_the_runner_meters_the_task_and_both_memory_phases(run_job):
     assert (usage["model_calls"], usage["refused_calls"], usage["calls_without_usage"]) == (3, 0, 0)
     # The metered task call keeps the defaults the SDK gives this model by name.
     assert model.first_call.model_settings.verbosity == "low"
+
+
+def test_no_part_of_a_run_is_traced(run_job):
+    started = []
+
+    class Recorder(TracingProcessor):
+        def on_trace_start(self, trace):
+            started.append(trace.name)
+
+        def on_trace_end(self, trace): ...
+        def on_span_start(self, span): ...
+        def on_span_end(self, span): ...
+        def shutdown(self): ...
+        def force_flush(self): ...
+
+    previous = get_trace_provider()
+    provider = DefaultTraceProvider()
+    provider.set_disabled(False)
+    provider.register_processor(Recorder())
+    set_trace_provider(provider)
+    try:
+        steps = [says(text, used(1, 1)) for text in ("Done", EXTRACTED, "Consolidated")]
+        model, job = run_job(steps, UsageMeter(FLAT, Budget(1)))
+        assert job() == "Done"
+    finally:
+        set_trace_provider(previous)
+    # The memory phases ran, and nothing was recorded for them or for the task.
+    assert len(model.calls) == 3
+    assert started == []
 
 
 def test_the_answer_is_handed_over_before_memory_generation(run_job):
