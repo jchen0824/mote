@@ -7,6 +7,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,6 +48,12 @@ def verify(report, mode, actor):
             require(evidence == [], "unexpected sandbox evidence")
     elif mode == "quiet-week":
         require(not report["ledger"] and metrics["notifications"] == 0, "unexpected quiet action")
+    elif mode != "meeting-moved":
+        counts = Counter(
+            r["action"]["kind"] for r in report["ledger"] if r["outcome"] == "accepted"
+        )
+        require(counts == ACTIONS[mode], f"{mode}: unexpected actions {dict(counts)}")
+        require(metrics["useful_tasks"] == 1, f"{mode}: missed the brief")
     else:
         briefs = [
             r
@@ -59,7 +66,15 @@ def verify(report, mode, actor):
     require(metrics["reward"] == report["hud_reward"] == reward, f"{mode}: unexpected reward")
 
 
-SCENARIOS = ("memory", "meeting-moved", "quiet-week")
+# Accepted actions each decision scenario calls for under the event-driven policy.
+ACTIONS = {
+    "remembered-headings": {"prepare_brief": 1, "notify": 1},
+    "muted-updates": {"prepare_brief": 1},
+    "night-move-urgent": {"prepare_brief": 2, "notify": 2},
+    "night-move-wait": {"prepare_brief": 2, "notify": 2},
+    "client-meeting": {"ask": 1, "prepare_brief": 1, "notify": 1},
+}
+SCENARIOS = ("memory", "meeting-moved", "quiet-week", *ACTIONS)
 
 
 def main():

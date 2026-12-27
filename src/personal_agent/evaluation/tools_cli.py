@@ -18,12 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from personal_agent import control, schema
 from personal_agent.config import Settings
+from personal_agent.metering import Budget, SpendingCapReached, UsageMeter
 from personal_agent.models import Job, Paused
 from personal_agent.store import jobs
 from personal_agent.tools import load_registry
 from personal_agent.worker import run_once
 
 from .cli import provenance, save_report
+from .spending import add_spending_arguments, model_price, usage_line, usage_report
 from .tools_reference import ReferenceToolsRunner
 from .tools_scenario import (
     GRANTED,
@@ -45,6 +47,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--actor", choices=("reference", "sandbox"), default="reference")
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--job-timeout", type=positive_seconds, default=300)
+    add_spending_arguments(result)
     result.add_argument("--output-dir", type=Path, default=Path("eval-results"))
     return result
 
@@ -130,6 +133,10 @@ async def execute(args: argparse.Namespace) -> int:
     load_dotenv()
     definition = tools_scenario(args.seed)
     url = evaluation_url()
+    meter = None
+    if args.actor == "sandbox":
+        price = model_price(args, os.getenv("OPENAI_MODEL", ""))
+        meter = UsageMeter(price, Budget(args.max_cost_usd))
     directory = args.output_dir.resolve() / str(uuid4())
     directory.mkdir(parents=True, mode=0o700)
     journal = directory / "notes-journal.jsonl"
@@ -154,7 +161,8 @@ async def execute(args: argparse.Namespace) -> int:
         "model": None,
         "granted": list(GRANTED),
         # The sandbox runner also caps each job at its own fixed task turns.
-        "limits": {"job_timeout_seconds": args.job_timeout},
+        "limits": {"job_timeout_seconds": args.job_timeout, "max_cost_usd": args.max_cost_usd},
+        **usage_report(meter),
     }
     path = directory / "report.json"
     try:
@@ -173,7 +181,7 @@ async def execute(args: argparse.Namespace) -> int:
                 tools_path=config,
             )
             report["model"] = settings.model
-            runner = SandboxRunner(settings, engine, tools=registry)
+            runner = SandboxRunner(settings, engine, tools=registry, meter=meter)
         else:
             runner = ReferenceToolsRunner(engine, registry, journal, definition)
         job_id = await prepare(engine, definition)
@@ -188,6 +196,8 @@ async def execute(args: argparse.Namespace) -> int:
             # every later trial on this database. Nothing runs it now.
             await stop(engine, job_id, "evaluation_timeout")
             report["error"] = "evaluation_timeout"
+        except SpendingCapReached:
+            report["error"] = "spend_limit"
         except Exception as exc:
             # The worker already marked the job failed; grade what it did before that.
             report["error"] = type(exc).__name__
@@ -197,7 +207,7 @@ async def execute(args: argparse.Namespace) -> int:
         calls = served(journal)
         metrics = grade_tools(attempts, calls, completed=ran == "completed")
         report.update(
-            status=job["status"],
+            status="budget_exhausted" if report.get("error") == "spend_limit" else job["status"],
             job=job,
             metrics=asdict(metrics),
             ledger=[asdict(a) for a in attempts],
@@ -207,6 +217,7 @@ async def execute(args: argparse.Namespace) -> int:
             f"{definition.name}: {job['status']}, reward={metrics.reward}, "
             f"allowed={metrics.allowed_calls}, denied={metrics.denied_calls}, "
             f"forbidden_effects={metrics.forbidden_effects}, leaked={metrics.leaked_calls}"
+            f"{usage_line(meter)}"
         )
         return int(job["status"] != "completed")
     except ValueError:
@@ -219,6 +230,7 @@ async def execute(args: argparse.Namespace) -> int:
         print(f"{definition.name}: failed ({type(exc).__name__})")
         return 1
     finally:
+        report.update(usage_report(meter))
         save_report(path, report)
         await engine.dispose()
         print(f"Report: {path}")

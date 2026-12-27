@@ -9,9 +9,24 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from agents import FunctionTool, Runner, RunState, Tool, function_tool
+from agents import (
+    AgentOutputSchemaBase,
+    FunctionTool,
+    Handoff,
+    Model,
+    ModelResponse,
+    ModelSettings,
+    ModelTracing,
+    MultiProvider,
+    Runner,
+    RunState,
+    Tool,
+    TResponseInputItem,
+    function_tool,
+)
 from agents.extensions.memory import SQLAlchemySession
-from agents.items import ToolApprovalItem
+from agents.items import ToolApprovalItem, TResponseStreamEvent
+from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
 from agents.run import RunConfig
 from agents.sandbox import (
     LocalSnapshotSpec,
@@ -29,11 +44,13 @@ from agents.sandbox.sandboxes.docker import (
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
+from openai.types.responses.response_prompt_param import ResponsePromptParam
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
+from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
 from .store import paused_run
 from .tools import (
@@ -177,6 +194,73 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
     return remote
 
 
+class MeteredModel(Model):
+    """Pass one phase's calls to the real model, recording usage and applying the cap.
+
+    The SDK runs memory extraction and consolidation as separate runs whose results and
+    usage it does not return, so counting at the model is the only place that sees them.
+    """
+
+    def __init__(self, inner: Model, name: str, meter: UsageMeter, phase: Phase):
+        self.inner = inner
+        # The SDK reads this attribute to choose model-specific defaults.
+        self.model = name
+        self.meter = meter
+        self.phase = phase
+
+    async def get_response(
+        self,
+        system_instructions: str | None,
+        input: str | list[TResponseInputItem],
+        model_settings: ModelSettings,
+        tools: list[Tool],
+        output_schema: AgentOutputSchemaBase | None,
+        handoffs: list[Handoff],
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: ResponsePromptParam | None,
+    ) -> ModelResponse:
+        self.meter.authorize(self.phase)
+        tokens = None
+        try:
+            response = await self.inner.get_response(
+                system_instructions,
+                input,
+                model_settings,
+                tools,
+                output_schema,
+                handoffs,
+                tracing,
+                previous_response_id=previous_response_id,
+                conversation_id=conversation_id,
+                prompt=prompt,
+            )
+            usage = response.usage
+            if usage.input_tokens or usage.output_tokens:
+                tokens = Tokens(
+                    input=usage.input_tokens,
+                    cached_input=usage.input_tokens_details.cached_tokens,
+                    cache_write=usage.input_tokens_details.cache_write_tokens,
+                    output=usage.output_tokens,
+                    reasoning=usage.output_tokens_details.reasoning_tokens,
+                )
+            return response
+        finally:
+            # A failed or cancelled call may still be billed, so it is counted as unknown.
+            self.meter.record(self.phase, tokens)
+
+    def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[TResponseStreamEvent]:
+        raise NotImplementedError("Metered runs do not stream; a streamed call would be uncounted")
+
+    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
+        return self.inner.get_retry_advice(request)
+
+    async def close(self) -> None:
+        await self.inner.close()
+
+
 class SandboxRunner:
     def __init__(
         self,
@@ -185,6 +269,7 @@ class SandboxRunner:
         output_type: type[BaseModel] | None = None,
         tools: ToolRegistry = NO_TOOLS,
         resumable: bool = True,
+        meter: UsageMeter | None = None,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -202,6 +287,7 @@ class SandboxRunner:
         # A worker's jobs live in the queue and can resume a paused run. A standalone
         # evaluation run has no queue tables and no approvals, so it never looks.
         self.resumable = resumable
+        self.meter = meter
 
     async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
@@ -238,9 +324,22 @@ class SandboxRunner:
             # Filled on resume: the provider's call id of each approved call, mapped to the
             # approval Mote made for it, which the tool hands to control.invoke_tool.
             approved: dict[str, str] = {}
+            name = self.settings.model
+            task_model: str | Model = name
+            extraction_model: str | Model = name
+            consolidation_model: str | Model = name
+            model_defaults: ModelSettings | None = None
+            if self.meter is not None:
+                inner = MultiProvider().get_model(name)
+                # The SDK infers these from a model name but not from a model object, and a
+                # metered run must behave like an unmetered one.
+                model_defaults = inner.get_default_model_settings()
+                task_model = MeteredModel(inner, name, self.meter, "task")
+                extraction_model = MeteredModel(inner, name, self.meter, "memory_extraction")
+                consolidation_model = MeteredModel(inner, name, self.meter, "memory_consolidation")
             agent = SandboxAgent(
                 name="Personal assistant",
-                model=self.settings.model,
+                model=task_model,
                 output_type=self.output_type,
                 tools=await build_tools(
                     self.tools, self.engine, job["id"], remote, approved=approved
@@ -255,8 +354,8 @@ class SandboxRunner:
                 capabilities=[
                     Memory(
                         generate=MemoryGenerateConfig(
-                            phase_one_model=self.settings.model,
-                            phase_two_model=self.settings.model,
+                            phase_one_model=extraction_model,
+                            phase_two_model=consolidation_model,
                             phase_two_max_turns=20,
                         )
                     ),
@@ -292,10 +391,13 @@ class SandboxRunner:
                         run_config=RunConfig(
                             sandbox=SandboxRunConfig(session=sandbox),
                             tracing_disabled=True,
+                            model_settings=model_defaults,
                         ),
                         max_turns=20,
                     )
                 # Session close performs memory consolidation and snapshot persistence.
+                # The SDK logs memory errors instead of raising them. That includes a call the
+                # spending cap refused: the answer still stands, and the meter counts the refusal.
                 if result.interruptions:
                     return Paused(
                         state=result.to_state().to_string(),

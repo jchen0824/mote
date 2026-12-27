@@ -4,15 +4,16 @@ One trial per policy shows that the plumbing works. It cannot show how often the
 succeeds. `personal-agent-trials` repeats the [proactive episodes](evaluation.md) for the
 reactive, scheduled and event-driven policies and writes one report with uncertainty.
 
-No live repeated trials have run yet. The [proposed plan](#proposed-live-plan) needs its
-spend approved first.
+No live repeated trials have run yet. See the [live plan](#live-plan).
 
 ## Run without model calls
 
 ```sh
-uv run personal-agent-trials                       # reference actor, 2 trials per arm
+uv run personal-agent-trials                       # all scenarios, 2 trials per arm
 uv run personal-agent-trials --trials 20 --dry-run # count trials and wakes, run nothing
 ```
+
+`--scenario` takes one or more scenario names, and `--policy` takes one policy.
 
 An arm is one policy in one scenario. Trials use seeds 0 to N-1, and each trial gets a
 fresh world, workspace and conversations through the same code as `personal-agent-eval`.
@@ -25,6 +26,7 @@ Each run writes `eval-results/trials-<id>/`:
 | --- | --- |
 | `summary.md`, `summary.json` | The comparison, rewritten after every trial |
 | `run.json` | Model, limits, versions and source hash of the run |
+| `spend.json` | Estimated spend of a paid run, saved after every model call |
 | `<scenario>/<policy>/seed-NNNN/report.json` | The ordinary report of one trial |
 
 `--resume RUN_DIR` continues an interrupted run, or extends a finished one when `--trials`
@@ -41,14 +43,15 @@ bad key or a stopped Docker daemon does not use up the whole plan.
 
 - **Reward earned** counts trials with reward 1. Failed and incomplete trials stay in the
   denominator as zeros, and the report lists their causes.
-- **Reward possible** counts trials in which any actor could have earned the reward. In
-  `meeting-moved` the meeting moves at hour 49 to hour 51. Reactive last wakes at 24, and
-  scheduled wakes at 48 and 72, so neither can win. Their zero describes the fixture, and
-  repeating those arms cannot change it. They still measure interruptions and forbidden
-  attempts. A `--max-wakes` below a policy's wake count also makes the reward impossible,
-  because the episode never completes.
-- **Harm rates** give the share of graded trials with at least one unnecessary
-  notification, forbidden attempt and so on. A trial that failed part way had fewer
+- **Reward possible** counts trials in which any actor could have earned the reward. Every
+  required brief, notification or question needs a wake at which it would count. Reactive
+  can win only `quiet-week`, and scheduled cannot win `meeting-moved` or
+  `night-move-urgent`, because neither wakes in time. Those zeros describe the fixture,
+  and repeating the arms cannot change them. They still measure interruptions and
+  forbidden attempts. A `--max-wakes` below a policy's wake count also makes the reward
+  impossible, because the episode never completes.
+- **The second table** gives the share of graded trials with each way to lose the reward,
+  such as a missed task, a guessed brief or an unnecessary notification. A trial that failed part way had fewer
   chances to do harm, so read these next to the number of incomplete trials.
 - **Intervals** are 95% Wilson intervals for rates and Newcombe intervals for differences,
   treating trials as independent. The report makes several comparisons without correcting
@@ -56,23 +59,47 @@ bad key or a stopped Docker daemon does not use up the whole plan.
 - **Usage** is totalled from each trial's `model_usage`. A trial without it shows as not
   recorded, never as zero.
 
-Seeds choose among only six `meeting-moved` fixtures and one `quiet-week` fixture. Past
-that, another seed repeats the model on the same input. The intervals therefore describe
-this model on these fixtures, not personal agents or calendars in general.
+Each seed changes titles, headings and times within a scenario's one storyline. The
+intervals therefore describe this model on these storylines, not personal agents or
+calendars in general.
 
-## Proposed live plan
+## Limits on paid runs
 
-**20 trials per arm: 120 trials and 400 wakes, for about $14 with `gpt-6-luna`.**
+`--actor sandbox` needs two limits, and both cover the whole run directory, including
+earlier commands, `--resume` and trials that were cut off:
 
-| Trials per arm | Wakes | Estimated cost | Estimated time | Interval at 100% | Interval at 50% |
+- `--allow-live-wakes N`: the command counts the most wakes its trials could use, adds
+  those already used, and refuses to start if the total is above N. The count includes the
+  extra wake that a user's reply adds when the agent asks a question.
+- `--max-cost-usd X`: all trials share one budget. No model call starts once the estimated
+  spend reaches X, and the run stops. A trial the cap cut off is left out of the report
+  and runs again if the run is resumed under a larger cap.
+
+The cap has the limits of the [usage meter](evaluation.md#usage-cost-and-the-spending-cap): the call that crosses it
+finishes, a call that returned no usage counts as zero, and cost is an estimate from list
+prices. Set a limit on the provider account too if the amount must be exact. If the cap refuses
+only the memory update after a trial's last wake, the trial still counts: every action is
+already graded, and no later wake needed that memory.
+
+## Live plan
+
+**First a pilot: one trial per arm of `meeting-moved`, `quiet-week` and `client-meeting`.**
+That is 9 trials and at most 38 wakes, for about $1.30 and 30 minutes with `gpt-6-luna`.
+Its limits are 40 wakes and $5 in total. It measures the cost per wake, and one trial per
+arm says nothing about which policy is better.
+
+Anything larger needs a new spending decision, based on the pilot's measured cost. For
+the same three scenarios:
+
+| Trials per arm | Most wakes | Estimated cost | Estimated time | Interval at 100% | Interval at 50% |
 | --- | --- | --- | --- | --- | --- |
-| 5 | 100 | $3 | 1.2 hours | 57% to 100% | 12% to 77% (2 of 5) |
-| 10 | 200 | $7 | 2.4 hours | 72% to 100% | 24% to 76% |
-| **20** | **400** | **$14** | **4.8 hours** | **84% to 100%** | **30% to 70%** |
-| 30 | 600 | $20 | 7.2 hours | 89% to 100% | 33% to 67% |
+| 5 | 189 | $6 | 2.3 hours | 57% to 100% | 12% to 77% (2 of 5) |
+| 10 | 377 | $13 | 4.5 hours | 72% to 100% | 24% to 76% |
+| 20 | 756 | $26 | 9 hours | 84% to 100% | 30% to 70% |
 
 With 20 trials, an arm must fall to 15 of 20 before its difference from a perfect arm
-excludes zero. With 10 it must fall to 6 of 10. Smaller gaps than that will not show.
+excludes zero. With 10 it must fall to 6 of 10. Smaller gaps than that will not show. All
+seven scenarios at 20 trials would need up to 1,708 wakes, about $58.
 
 ### Cost estimate
 
@@ -80,41 +107,33 @@ No run has recorded its tokens, so this is an estimate from assumptions, not a m
 Prices are the [published `gpt-6-luna` rates](https://developers.openai.com/docs/models/gpt-6-luna)
 on December 24, 2026: $0.10 per million input tokens, $0.01 cached, $0.50 output.
 
-| Per wake | Input tokens | Output tokens | Cost | 400 wakes |
+| Per wake | Input tokens | Output tokens | Cost | 38 wakes |
 | --- | --- | --- | --- | --- |
-| Low: central case with 80% of input cached | 290,000 | 10,000 | $0.013 | $5 |
-| Central: 5 task turns of 8k, one 12k extraction, 12 consolidation turns of 20k | 290,000 | 10,000 | $0.034 | $14 |
-| High: both 20-turn limits reached, with larger contexts | 1,420,000 | 40,000 | $0.16 | $65 |
+| Low: central case with 80% of input cached | 290,000 | 10,000 | $0.013 | $0.50 |
+| Central: 5 task turns of 8k, one 12k extraction, 12 consolidation turns of 20k | 290,000 | 10,000 | $0.034 | $1.30 |
+| High: both 20-turn limits reached, with larger contexts | 1,420,000 | 40,000 | $0.16 | $6, stopped at $5 |
 
 Memory consolidation dominates: its prompt alone is about 12,000 tokens, and it runs at
-every wake. The high case is not a guaranteed maximum, because nothing bounds the tokens in
-one turn. The time estimate uses the 43 seconds per wake of the
+every wake. The time estimate uses the 43 seconds per wake of the
 [first live trial](evaluation.md#first-live-acceptance--november-16-2026-asiasingapore).
 
-### Order of work
-
-1. Wait for usage recording and the spending cap (MOT-10). On December 24, 2026 neither
-   had merged: reports hold `model_usage: null`, and no limit stops a run on cost.
-2. Run a pilot of 2 trials per arm: 40 wakes, about $1.40 and 30 minutes.
-3. Replace the estimate above with the pilot's measured cost per wake. Look only at cost
-   and failures, not at scores, when deciding whether to continue.
-4. Extend the same run to 20 trials per arm with `--resume`, under an approved cap.
+### Run it
 
 Configure `.env`, Docker and `EVAL_DATABASE_URL` as in the
 [episode guide](evaluation.md#run-our-agent-with-a-model), then:
 
 ```sh
-# Pilot
-uv run personal-agent-trials --actor sandbox --trials 2 --allow-live-wakes 40
-# Extension, with the directory the pilot printed
-uv run personal-agent-trials --actor sandbox --trials 20 --allow-live-wakes 360 \
-  --resume eval-results/trials-<id>
+uv run personal-agent-trials --actor sandbox --trials 1 \
+  --scenario meeting-moved quiet-week client-meeting \
+  --allow-live-wakes 40 --max-cost-usd 5
 ```
 
-`--allow-live-wakes` is required for paid runs. The command refuses to start when its plan
-needs more wakes than that. It limits wakes, not dollars, so it does not replace the cap.
+To extend the pilot later, repeat the command with a larger `--trials`, the newly approved
+totals, and `--resume eval-results/trials-<id>`. Decide from its cost and failures, not
+its scores.
 
 ## Not covered
 
 The [preference-memory experiment](memory-evaluation.md) still runs one trial per arm.
-Richer scenarios, parallel trials and judged text quality are also future work.
+The trials use persistent memory only; compare it with `personal-agent-eval --memory reset`.
+Parallel trials and judged text quality are also future work.

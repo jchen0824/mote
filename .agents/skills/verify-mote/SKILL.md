@@ -27,6 +27,10 @@ before running concurrent drives against the same checkout.
 
 ### Live scenario validation
 
+For the memory scenario in a cloud session, `python3 scripts/live_check.py` does the
+setup below and reports passed, failed or not run; see
+[dependency-update](../dependency-update/SKILL.md#4-live-model-check).
+
 Select a scenario to run through the sandbox actor. Each wake can make paid model
 calls, including memory consolidation. The memory scenario uses eight conversations. Launch Docker, configure `OPENAI_API_KEY`, `OPENAI_MODEL` and the usual
 `DATABASE_URL` in the repo's .env, then run from the checkout:
@@ -47,7 +51,7 @@ Docker runs the agent workspace and restores its snapshots. PostgreSQL stores SD
 conversation history. Compose provides a local PostgreSQL instance; a separate
 PostgreSQL server also works, but the sandbox still needs a Docker daemon.
 
-Meeting and quiet-week use the event-driven episode CLI and verify its action
+Every scenario except memory uses the event-driven episode CLI and verifies its action
 ledger. The memory drive uses the installed memory CLI with `--actor sandbox --backend hud`.
 The two recall probes must reproduce the original and revised ordered headings
 in the persistent workspace and return empty answers in reset mode. The helper
@@ -73,7 +77,7 @@ CI's HUD job retains these synthetic CLI artifacts with its test results.
 
 For the reference drive the helper removes its own temporary home on
 success or failure. No service teardown is necessary. Reports stay in the
-printed evidence directory. Confirm all four report.json files exist there
+printed evidence directory. Confirm all nine report.json files exist there
 after the reference drive. Each live episode creates one report; live memory creates two. Their private sandbox
 snapshots are retained under the printed evidence directory. Live sessions also
 write to the dedicated evaluation database. Remove only resources created for
@@ -83,4 +87,4 @@ it exclusively for this run. Preserve reports, transcripts, and HUD traces.
 
 ## Helpers
 
-`.agents/skills/verify-mote/verify.py` runs all three reference scenarios by default. Bare `--live` preserves the memory-only default. Use `--live --scenario all` for all three paid scenarios.
+`.agents/skills/verify-mote/verify.py` runs every reference scenario by default. Bare `--live` preserves the memory-only default. Use `--live --scenario all` for every paid scenario.

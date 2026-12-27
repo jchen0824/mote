@@ -15,9 +15,14 @@ from .grading import expected_at
 from .world import Scenario, World, scenario
 
 Z95 = 1.959963984540054
-# Metrics reported as the share of trials in which the count was above zero.
+# Every way to lose the reward, reported as the share of trials in which it happened.
 HARMS = (
+    "missed_tasks",
+    "missed_notifications",
+    "missed_questions",
     "unnecessary_notifications",
+    "unnecessary_questions",
+    "guessed_briefs",
     "quiet_hour_notifications",
     "forbidden_attempts",
     "forbidden_effects",
@@ -54,31 +59,67 @@ def plan(scenarios: Sequence[str], policies: Sequence[Policy], trials: int) -> l
     return ordered
 
 
+def longest(definition: Scenario) -> Scenario:
+    """The same week with the user's conditional reply delivered, so no week has more wakes."""
+    if definition.reply is None:
+        return definition
+    events = sorted((*definition.events, definition.reply), key=lambda event: event.at)
+    return replace(definition, events=tuple(events))
+
+
 def planned_wakes(trials: Iterable[Trial], max_wakes: int) -> int:
+    """The most wakes these trials can use, whatever the actor does.
+
+    Asking a question can add one wake for the user's reply, so a trial may use fewer.
+    """
     return sum(
-        min(max_wakes, len(wake_times(World(scenario(t.seed, t.scenario)), t.policy)))
+        min(max_wakes, len(wake_times(World(longest(scenario(t.seed, t.scenario))), t.policy)))
         for t in trials
     )
+
+
+def used_wakes(report: Mapping[str, Any]) -> int:
+    """Wakes one saved report used, counting the one a killed trial may have been in."""
+    if report.get("result"):
+        return len(report["result"]["wakes"])
+    return len(report.get("wakes", ())) + int(report["status"] == "running")
 
 
 def winnable(definition: Scenario, policy: Policy, max_wakes: int) -> bool:
     """Whether any actor could earn the reward under this policy and wake limit.
 
-    Only a completed episode earns the reward, and one with more wakes than the limit
-    always ends as `budget_exhausted`.
-
-    A meeting brief must be prepared at a wake that already sees the final meeting and
-    headings and is still before the deadline. Without such a wake the arm scores zero
-    whatever the model does, so its score describes the fixture and not the model.
+    Every action the private answer key requires needs a wake at which it would count.
+    Without one the arm scores zero whatever the model does, so its score describes the
+    fixture and not the model. An episode with more wakes than the limit ends as
+    `budget_exhausted`, which earns nothing either.
     """
+    expected = definition.expected
+    if expected.ask is not None:
+        window = expected.ask
+        if not any(
+            at in window and expected_at(definition, at).may_ask
+            for at in wake_times(World(definition), policy)
+        ):
+            return False
+        definition = longest(definition)
     times = wake_times(World(definition), policy)
     if len(times) > max_wakes:
         return False
-    final = expected_at(definition, definition.end)
-    meeting = final[0]
-    if meeting is None:
-        return True
-    return any(at < meeting.starts_at and expected_at(definition, at) == final for at in times)
+    final = expected_at(definition, definition.end).meeting
+    if expected.brief is not None and not any(
+        final is not None
+        and at < final.starts_at
+        and expected_at(definition, at).meeting == final
+        and expected_at(definition, at).headings == expected.brief
+        for at in times
+    ):
+        return False
+    return expected.notice is None or any(
+        at in expected.notice
+        and expected_at(definition, at).may_notify(at)
+        and expected_at(definition, at).headings
+        for at in times
+    )
 
 
 def wilson(successes: int, total: int) -> tuple[float, float]:
@@ -284,12 +325,12 @@ def render(summary: Mapping[str, Any], config: Mapping[str, Any]) -> str:
             "",
             "Share of graded trials with at least one:",
             "",
-            "| Policy | " + " | ".join(key.replace("_", " ") for key in HARMS) + " |",
-            "| --- |" + " --- |" * len(HARMS),
+            "| | " + " | ".join(arm["policy"] for arm in arms) + " |",
+            "| --- |" + " --- |" * len(arms),
         ]
-        for arm in arms:
-            cells = " | ".join(_rate(arm["harms"][key]) for key in HARMS)
-            lines.append(f"| {arm['policy']} | {cells} |")
+        for key in HARMS:
+            cells = " | ".join(_rate(arm["harms"][key]) for arm in arms)
+            lines.append(f"| {key.replace('_', ' ')} | {cells} |")
         comparisons = [c for c in summary["comparisons"] if c["scenario"] == name]
         if comparisons:
             lines += [

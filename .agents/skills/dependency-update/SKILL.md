@@ -6,7 +6,7 @@ description: Use when reviewing, ordering, merging, or verifying dependency upda
 # Review, merge, and live-check dependency updates
 
 Dependency updates are merged one at a time, each verified on current `main`,
-and the runtime is checked against a real model before the batch counts as done.
+and a runtime update is checked against a real model before it merges.
 Merging, closing, and live runs that spend money need the user's instruction.
 
 ## 1. Review each pull request
@@ -59,51 +59,58 @@ shows as skipped. For each update, in order:
    diff again: Dependabot can re-bump to a newer version when it rebases, so the
    version you merge may not be the one you reviewed. Review the new version's
    notes before merging it.
-3. Squash-merge, pinned to that head SHA.
-4. Wait for `quality`, `integration` and `hud` to pass on the new `main` before
+3. For a runtime dependency, run the live model check in section 4 on that head.
+4. Squash-merge, pinned to that head SHA.
+5. Wait for `quality`, `integration` and `hud` to pass on the new `main` before
    the next merge.
-5. Close the Linear issue. Dependabot PRs don't name the issue key, so Linear
+6. Close the Linear issue. Dependabot PRs don't name the issue key, so Linear
    doesn't close it on merge.
 
 ## 4. Live model check
 
 CI makes no paid model calls, so it cannot show the runtime still works with a
-real model. After any runtime dependency merges (`openai-agents`, `hud`,
-Docker or database drivers), run the live memory scenario from
-[verify-mote](../verify-mote/SKILL.md#live-scenario-validation) on a machine with
-Docker and the user's model key, against the merged `main`:
+real model. Before any runtime dependency update merges (`openai-agents`, `hud`,
+Docker or database drivers), run the live memory scenario once on its pull request.
+Dev tools and CI actions don't need it.
 
-1. In the user's checkout (`<checkout>`), start the database as verify-mote
-   describes: `docker compose up -d --wait postgres`, `createdb` once, and
-   `docker pull python:3.12-slim`. Compose names its project after the folder,
-   so start it from the checkout, not from the worktree.
-2. Make a worktree at `origin/main` beside the checkout so other local work stays
-   untouched: `git -C <checkout> worktree add --detach <worktree> origin/main`.
-3. In the worktree, install the CLIs with the eval extra:
-   `uv sync --locked --extra eval`. A plain `uv sync --locked` leaves out `hud`,
-   and the run then fails with `ModuleNotFoundError`.
-4. Load the user's settings into the shell without copying the file:
-   `set -a; . <checkout>/.env; set +a`, then export `EVAL_DATABASE_URL` as
-   verify-mote shows. A worktree outside the checkout doesn't find its `.env`.
-   Never print these values.
-5. Confirm the installed version of the updated package, for example
-   `uv pip show openai-agents hud`.
-6. Run `.agents/skills/verify-mote/verify.py --live --scenario memory` once.
-7. Copy the printed `eval-results/verify-mote-*` directory into
-   `<checkout>/eval-results/` before removing the worktree.
-   `git worktree remove` deletes it, because `eval-results/` is ignored.
+It runs in a Claude Code cloud session, not on anyone's computer and not in GitHub
+Actions:
 
-If a step before 6 fails, it is a setup failure: fix it and rerun. Don't count
-it against the update.
+1. Finish the review in step 1 first: the update's code runs beside the model key.
+   Only check a branch of this repository, never a fork's.
+2. Bring the pull request up to date with `main` and wait for its checks, so the
+   commit you test has the same files as the squash merge.
+3. Start a cloud session on this repository with the environment named **Mote**
+   selected. It holds `OPENAI_API_KEY`; other environments don't. Its network
+   settings must allow `api.openai.com`, PyPI and Docker Hub.
+4. In that session, check out the pull request's head and run the check once, in
+   the background, since it takes longer than a foreground command may:
 
-Record the commit, package versions, model name, exit code, both recall answers
-(persistent and reset), HUD rewards, any `Failed to enqueue sandbox memory` or
-`Custom tool failed` lines, and the evidence directory. A completed job with a
-failed memory phase is a failure. If the run fails, stop the remaining merges and
-report which update to revert or fix.
+   ```sh
+   git fetch origin <head-branch> && git checkout --detach <head-sha>
+   python3 scripts/live_check.py > /tmp/live-check.log 2>&1; echo "exit=$?" >> /tmp/live-check.log
+   ```
+
+   The script starts Docker, uses a throwaway PostgreSQL, installs the locked
+   packages and runs `verify.py --live --scenario memory`: eight conversations plus
+   memory consolidation, with one seed and no retry. Never print the environment.
+5. Post the summary it prints, from `Live model check:` to the end, as a comment on
+   the pull request. The session's disk is discarded, so that comment is the record.
+
+| Result | Exit | What to do |
+| --- | --- | --- |
+| passed | 0 | Merge that exact commit. A new push needs a new check. |
+| failed | 1 | Stop the remaining merges and report which update to fix or drop. |
+| not run | 2 | Nothing was tested. Fix the named cause and run it again. |
+
+Not run is never a pass, and neither is a missing comment. A missing key, a blocked
+host or a Docker failure stops the script before any paid call, and it names the
+cause. A run that finishes with `Failed to enqueue sandbox memory` in its log counts
+as failed. `Custom tool failed` lines are counted in the summary but don't fail it.
 
 ## 5. Report
 
 Give the user, per update: merged or not, the checks that passed, and anything
-unverified. Then the live check result in a sentence, with its evidence path.
+unverified. Then the live check result (passed, failed or not run) in a sentence,
+with the commit it ran on and a link to its comment.
 Never print credentials, and keep evaluation output out of git.

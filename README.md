@@ -259,19 +259,21 @@ Remote event ingestion, operator approval for tools that ask for it, HTTP MCP
 servers, agent-created follow-ups, a permission UI, and multi-user management remain
 future work.
 
-The research CLI includes a meeting-reschedule episode, a no-action episode, three
-wake policies, and a local HUD bridge. Run the deterministic reference actor with
+The research CLI includes seven episodes that call for acting, asking, notifying or staying
+quiet, three wake policies, a no-memory control, and a local HUD bridge. Run the
+deterministic reference actor with
 no API key, or select our sandbox runner for a paid model experiment:
 
 ```sh
 uv run personal-agent-eval
 uv run personal-agent-eval --scenario quiet-week
+uv run personal-agent-eval --scenario muted-updates --memory reset
 uv run --extra eval personal-agent-eval --backend hud
 ```
 
-To repeat both episodes across seeds and compare the three policies in one report, run
+To repeat the episodes across seeds and compare the three policies in one report, run
 `uv run personal-agent-trials`. See [repeated trials](docs/repeated-trials.md) for the
-intervals it reports and the proposed live plan.
+intervals it reports and the live plan.
 
 A separate [memory experiment](docs/memory-evaluation.md) tests preference retention
 and revision across fresh conversations, comparing a persistent workspace with a

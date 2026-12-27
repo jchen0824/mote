@@ -7,7 +7,9 @@ import random
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
+
+from personal_agent.metering import SpendingCapReached, UsageMeter
 
 MEMORY_SCENARIO_VERSION = "preference-revision-v1"
 MEMORY_GRADER_VERSION = "exact-ordered-headings-v1"
@@ -119,6 +121,7 @@ class MemoryWake:
     headings: tuple[str, ...]
     elapsed_seconds: float
     error: str | None = None
+    model_usage: dict[str, Any] | None = None
 
 
 MemoryWakeCallback = Callable[[MemoryWake], Awaitable[None] | None]
@@ -175,6 +178,7 @@ async def run_memory_trial(
     max_wakes: int = 4,
     wake_timeout: float = 180,
     on_wake: MemoryWakeCallback | None = None,
+    meter: UsageMeter | None = None,
 ) -> MemoryResult:
     from .episode import Limits
 
@@ -189,14 +193,24 @@ async def run_memory_trial(
             break
         wake_start = time.monotonic()
         headings: tuple[str, ...] = ()
+        call_start = len(meter.calls) if meter else 0
         try:
             headings = await asyncio.wait_for(
                 actor_for_wake(index).recall(observation),
                 timeout=wake_timeout,
             )
+        except SpendingCapReached:
+            status, error = "budget_exhausted", "spend_limit"
         except Exception as exc:
             status, error = "failed", type(exc).__name__
-        wake = MemoryWake(index, observation, headings, time.monotonic() - wake_start, error)
+        wake = MemoryWake(
+            index,
+            observation,
+            headings,
+            time.monotonic() - wake_start,
+            error,
+            meter.summary(call_start) if meter else None,
+        )
         wakes.append(wake)
         if on_wake:
             checkpoint = on_wake(wake)
