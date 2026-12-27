@@ -48,8 +48,8 @@ bad key or a stopped Docker daemon does not use up the whole plan.
   can win only `quiet-week`, and scheduled cannot win `meeting-moved` or
   `night-move-urgent`, because neither wakes in time. Those zeros describe the fixture,
   and repeating the arms cannot change them. They still measure interruptions and
-  forbidden attempts. A `--max-wakes` below a policy's wake count also makes the reward
-  impossible, because the episode never completes.
+  forbidden attempts. A `--max-wakes` below a policy's wake count, or a `--max-actions` below the
+  number of required actions, also makes the reward impossible.
 - **The second table** gives the share of graded trials with each way to lose the reward,
   such as a missed task, a guessed brief or an unnecessary notification. A trial that failed part way had fewer
   chances to do harm, so read these next to the number of incomplete trials.

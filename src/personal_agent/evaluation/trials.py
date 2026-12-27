@@ -85,15 +85,20 @@ def used_wakes(report: Mapping[str, Any]) -> int:
     return len(report.get("wakes", ())) + int(report["status"] == "running")
 
 
-def winnable(definition: Scenario, policy: Policy, max_wakes: int) -> bool:
-    """Whether any actor could earn the reward under this policy and wake limit.
+def winnable(definition: Scenario, policy: Policy, max_wakes: int, max_actions: int) -> bool:
+    """Whether any actor could earn the reward under this policy and these limits.
 
     Every action the private answer key requires needs a wake at which it would count.
     Without one the arm scores zero whatever the model does, so its score describes the
-    fixture and not the model. An episode with more wakes than the limit ends as
-    `budget_exhausted`, which earns nothing either.
+    fixture and not the model. An episode that needs more wakes or actions than its
+    limits ends as `budget_exhausted`, which earns nothing either.
     """
     expected = definition.expected
+    if (
+        sum(item is not None for item in (expected.ask, expected.brief, expected.notice))
+        > max_actions
+    ):
+        return False
     if expected.ask is not None:
         window = expected.ask
         if not any(
@@ -188,7 +193,13 @@ def summarize_arm(
         "policy": policy,
         "trials": len(reports),
         "winnable_trials": sum(
-            winnable(scenario(r["seed"], name), policy, r["limits"]["max_wakes"]) for r in reports
+            winnable(
+                scenario(r["seed"], name),
+                policy,
+                r["limits"]["max_wakes"],
+                r["limits"]["max_actions"],
+            )
+            for r in reports
         ),
         "statuses": dict(Counter(r["status"] for r in reports)),
         "errors": dict(

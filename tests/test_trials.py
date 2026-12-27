@@ -49,7 +49,7 @@ def report(policy, seed, *, reward=1.0, status="completed", error=None, name="qu
         "policy": policy,
         "seed": seed,
         "status": status,
-        "limits": {"max_wakes": 8},
+        "limits": {"max_wakes": 8, "max_actions": 24},
         "model_usage": None,
         "result": {"metrics": metrics, "wakes": [{}], "elapsed_seconds": 1.0, "error": error},
     }
@@ -98,19 +98,32 @@ def test_winnable_agrees_with_an_actor_that_plays_perfectly(name):
         for trial in plan((name,), POLICIES, 30):
             definition = scenario(trial.seed, name)
             result = await run_episode(World(definition), ReferenceActor(), trial.policy)
-            assert winnable(definition, trial.policy, 8) == (result.metrics.reward == 1), trial
+            assert winnable(definition, trial.policy, 8, 24) == (result.metrics.reward == 1), trial
 
     asyncio.run(check())
 
 
 def test_a_wake_limit_that_ends_every_episode_early_is_not_scored_as_the_model(tmp_path):
     # Event-driven needs 5 wakes here; at 4 it sees the final meeting but never completes.
-    assert winnable(scenario(), "event-driven", 5)
-    assert not winnable(scenario(), "event-driven", 4)
+    assert winnable(scenario(), "event-driven", 5, 24)
+    assert not winnable(scenario(), "event-driven", 4, 24)
     assert run(tmp_path, "--scenario", "meeting-moved", "--trials", "1", "--max-wakes", "4") == 1
     summary = json.loads((only_run(tmp_path) / "summary.json").read_text())
     event = summary["arms"][-1]
     assert event["policy"] == "event-driven" and event["winnable_trials"] == 0
+
+
+def test_an_action_limit_below_the_required_actions_is_not_scored_as_the_model(tmp_path):
+    # client-meeting needs a question, a brief and a notification.
+    for limit, reward in ((3, 1), (2, 0)):
+        out = tmp_path / str(limit)
+        args = ("--scenario", "client-meeting", "--trials", "1", "--max-actions", str(limit))
+        run(out, *args)
+        summary = json.loads((only_run(out) / "summary.json").read_text())
+        reactive, *others = summary["arms"]
+        assert reactive["winnable_trials"] == 0
+        for arm in others:
+            assert arm["winnable_trials"] == arm["reward"]["count"] == reward, arm
 
 
 def test_wilson_and_newcombe_match_published_values():
@@ -136,7 +149,7 @@ def test_incomplete_trials_stay_in_the_denominator_with_their_cause():
             "scenario": "quiet-week",
             "policy": "event-driven",
             "seed": 2,
-            "limits": {"max_wakes": 8},
+            "limits": {"max_wakes": 8, "max_actions": 24},
             "status": "failed",
             "error": "RuntimeError",
         },
