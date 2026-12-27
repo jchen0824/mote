@@ -23,6 +23,7 @@ from agents import (
     Tool,
     TResponseInputItem,
     function_tool,
+    set_tracing_disabled,
 )
 from agents.extensions.memory import SQLAlchemySession
 from agents.items import ToolApprovalItem, TResponseStreamEvent
@@ -295,6 +296,9 @@ class SandboxRunner:
     async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
             raise ValueError("Set OPENAI_API_KEY and OPENAI_MODEL before running agent jobs")
+        # The SDK uploads traces, inputs and outputs included, unless told not to. Its memory
+        # phases build their own RunConfig, so only the process-wide switch reaches them.
+        set_tracing_disabled(True)
         # The host owns every MCP connection for the length of one job: it starts the
         # servers here, gives the agent proxy tools that go through control.invoke_tool,
         # and closes the server processes when the job ends.
@@ -441,9 +445,7 @@ async def read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[str, bo
         kept += chunk[:room]
         cut = cut or len(chunk) > room
     # A cap can split a character, so decoding replaces the remnant instead of failing.
-    # PostgreSQL's JSONB rejects NUL, and the result is stored after the command ran, so
-    # a NUL becomes U+FFFD; otherwise the audit row and its dedupe record would be lost.
-    return kept.decode(errors="replace").replace("\x00", "\ufffd"), cut
+    return kept.decode(errors="replace"), cut
 
 
 def kill_group(process: asyncio.subprocess.Process) -> None:
