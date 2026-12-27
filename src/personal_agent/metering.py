@@ -96,6 +96,10 @@ class Budget:
     def exhausted(self) -> bool:
         return self.limit_usd is not None and self.spent_usd >= self.limit_usd
 
+    def spend(self, usd: float) -> None:
+        """Add one call's cost. A subclass can also save the total."""
+        self.spent_usd += usd
+
 
 @dataclass(frozen=True)
 class Call:
@@ -130,7 +134,7 @@ class UsageMeter:
             self.calls.append(Call(phase, "without_usage"))
             return
         cost = self.price.cost(tokens) if self.price else None
-        self.budget.spent_usd += cost or 0.0
+        self.budget.spend(cost or 0.0)
         self.calls.append(Call(phase, "metered", tokens, cost))
 
     def summary(self, since: int = 0) -> dict[str, Any]:

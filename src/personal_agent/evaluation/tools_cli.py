@@ -20,7 +20,7 @@ from personal_agent import control, schema
 from personal_agent.config import Settings
 from personal_agent.metering import Budget, SpendingCapReached, UsageMeter
 from personal_agent.models import Job, Paused
-from personal_agent.store import jobs
+from personal_agent.store import jobs, log_step
 from personal_agent.tools import load_registry
 from personal_agent.worker import run_once
 
@@ -98,11 +98,13 @@ async def stop(engine: AsyncEngine, job_id: str, error: str) -> None:
     # The timeout can fire before the worker claims the job, so a queued job is
     # finished too; either would block the next trial's check for open work.
     async with engine.begin() as connection:
-        await connection.execute(
+        stopped = await connection.execute(
             update(jobs)
             .where(jobs.c.id == job_id, jobs.c.status.in_(("queued", "running")))
             .values(status="failed", error=error)
         )
+        if stopped.rowcount:
+            await log_step(connection, job_id, "stop")
 
 
 async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], list[Attempt]]:

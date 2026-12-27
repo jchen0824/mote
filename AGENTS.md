@@ -58,9 +58,12 @@ Pin the merge to that head SHA, check that CI passes on `main`, then report what
 Ask first when the change is not low-risk. That always includes grants, approvals or
 sandbox boundaries, the job queue, a migration, CI workflows or rulesets, a grader's pass
 criteria, and this section. To ask, send the explainer with the one decision you need, and
-wait for a yes. Dependency updates follow the
-[dependency-update skill](.agents/skills/dependency-update/SKILL.md), which still needs the
-user's instruction to merge. If the user says to wait or wants to review, that wins.
+wait for a yes. If the user says to wait or wants to review, that wins.
+
+Dependency updates that you or Dependabot opened have the same standing approval: merge one
+when it is ready, then report what merged. The
+[dependency-update skill](.agents/skills/dependency-update/SKILL.md) says when that is; a
+runtime update needs a passing live model check first.
 
 ### Proof before "done"
 
@@ -74,7 +77,7 @@ passing. A check you could not run is listed as unverified, not as passed.
 ```sh
 uv sync --locked                # development dependencies and local package
 make check                      # lint, formatting, types, conventions, unit tests, build
-make check-integration          # real PostgreSQL and Docker; TEST_DATABASE_URL required
+make check-integration          # real PostgreSQL, Docker, Java 11+; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
 make check-formal               # TLA+ model of the approval flow (Java 11+), as CI runs it
 python3 scripts/live_check.py   # PAID live memory check; needs Docker and OPENAI_API_KEY
@@ -127,7 +130,7 @@ the models and the revisions disagree.
 | Runtime, scheduling, storage, recovery, SDK upgrades, sandbox boundaries | [.agents/skills/agent-runtime/SKILL.md](.agents/skills/agent-runtime/SKILL.md) |
 | Review, merge, and live-check dependency updates | [.agents/skills/dependency-update/SKILL.md](.agents/skills/dependency-update/SKILL.md) |
 | Verify the installed scenario CLIs | [.agents/skills/verify-mote/SKILL.md](.agents/skills/verify-mote/SKILL.md) |
-| Model-check the operator approval flow (TLA+) | [.agents/skills/verify-approval-flow/SKILL.md](.agents/skills/verify-approval-flow/SKILL.md) |
+| Model-check the operator approval flow (TLA+) and check real runs against it | [.agents/skills/verify-approval-flow/SKILL.md](.agents/skills/verify-approval-flow/SKILL.md) |
 | Scenarios, proactive policies, memory comparisons, HUD integration, graders | [.agents/skills/evaluation-design/SKILL.md](.agents/skills/evaluation-design/SKILL.md) |
 
 ## pstack
@@ -151,6 +154,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   `personal-agent init`, never `create_all`. Changing a table means adding a revision
   under `src/personal_agent/migrations/versions`; a shipped revision is not edited.
 - `store.py`: PostgreSQL persistence; `worker.py`: scheduling and runner invocation.
+  Code that commits a change to a job's status, saved run or approvals calls
+  `store.log_step` last in that transaction; `make check-integration` checks the logged
+  steps against `formal/approval-flow/ApprovalFlow.tla`. The log is off unless
+  `MOTE_STEP_LOG` names a file.
   These modules and `models.py` cannot import the CLI, runtime, model SDKs, Docker,
   or HUD. The AST convention check enforces direct import boundaries; it is not
   a security mechanism or a complete transitive dependency analysis.
@@ -188,6 +195,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
+  With `on_answer` set, as `personal-agent work` does, the runner hands over the answer
+  before memory generation and `store.record_answer` completes the job; the worker holds
+  the workspace lock until memory and the snapshot are saved. Evaluations leave it unset
+  and wait for memory.
   Any tool with `approval = "always"`, built-in, MCP or host CLI, pauses the run
   before the call. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
@@ -196,6 +207,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   Only public observations reach the model; private fixtures stay on the host.
   The memory experiment probes retention and revision without prior answers in
   observations; its reset arm removes all workspace state, not just SDK memory.
+  `trials.py` plans repeated wake-policy trials and summarizes their saved reports; it
+  stays free of SDK, HUD and runtime imports. `trials_cli.py` runs them; one
+  `--allow-live-wakes` total and one `--max-cost-usd` budget cover a whole paid run.
   The registry-tools scenario runs one job through the real worker and grants and is
   graded from the audit log and a stand-in MCP server's journal, never the actor's claims.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes

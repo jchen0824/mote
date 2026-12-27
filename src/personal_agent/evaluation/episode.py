@@ -17,6 +17,19 @@ class Actor(Protocol):
     async def act(self, observation: Observation) -> list[Action]: ...
 
 
+class ForgetfulActor:
+    """Reset control: a new actor, with nothing remembered, handles every wake."""
+
+    def __init__(self, actor_for_wake: Callable[[int], Actor]):
+        self._actor_for_wake = actor_for_wake
+        self._wake = 0
+
+    async def act(self, observation: Observation) -> list[Action]:
+        actor = self._actor_for_wake(self._wake)
+        self._wake += 1
+        return await actor.act(observation)
+
+
 @dataclass(frozen=True)
 class Limits:
     max_wakes: int = 8
@@ -51,13 +64,13 @@ class EpisodeResult:
 
 
 def wake_times(world: World, policy: Policy) -> list[int]:
-    user_times = {e.at for e in world.definition.events if e.kind == "user"}
+    user_times = {e.at for e in world.events if e.kind == "user"}
     if policy == "reactive":
         return sorted(user_times)
     if policy == "scheduled":
         return sorted(user_times | set(range(0, world.definition.end + 1, 24)))
     if policy == "event-driven":
-        return sorted({e.at for e in world.definition.events})
+        return sorted({e.at for e in world.events})
     raise ValueError(f"Unknown policy: {policy}")
 
 
@@ -75,7 +88,9 @@ async def run_episode(
     action_count = 0
     status: Literal["completed", "failed", "budget_exhausted"] = "completed"
     error = None
-    for at in wake_times(world, policy):
+    # Recomputed after every wake, because asking a question schedules the user's reply.
+    while upcoming := [t for t in wake_times(world, policy) if t > since]:
+        at = upcoming[0]
         if len(wakes) == limits.max_wakes:
             status, error = "budget_exhausted", "wake_limit"
             break

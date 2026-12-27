@@ -40,7 +40,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from .store import approvals, arguments_hash, jobs, paused_runs, storable_object
+from .store import approvals, arguments_hash, jobs, log_step, paused_runs, storable_object
 from .tools import ToolSpec
 
 metadata = MetaData()
@@ -736,6 +736,16 @@ async def invoke_tool(
                 effect_id=decision.effect_id,
             )
         )
+        await log_step(
+            connection,
+            job_id,
+            "call",
+            tool=spec.name,
+            arguments_hash=arguments_hash(arguments),
+            needs_approval=spec.approval == "always",
+            approval_id=approval_id,
+            outcome=decision.outcome,
+        )
         if malformed:
             return {"outcome": decision.outcome}
         if spec.effect == "none":
@@ -809,6 +819,7 @@ async def decide_approval(
             await connection.execute(
                 update(jobs).where(jobs.c.id == job_id).values(status="queued", due_at=func.now())
             )
+        await log_step(connection, job_id, "decide", approval_id=approval_id, approve=approve)
         return {
             "approval_id": approval_id,
             "decision": decision,

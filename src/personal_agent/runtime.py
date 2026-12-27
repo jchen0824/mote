@@ -3,7 +3,7 @@ import json
 import os
 import shlex
 import signal
-from collections.abc import AsyncIterator, Mapping, MutableMapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -23,6 +23,7 @@ from agents import (
     Tool,
     TResponseInputItem,
     function_tool,
+    set_tracing_disabled,
 )
 from agents.extensions.memory import SQLAlchemySession
 from agents.items import ToolApprovalItem, TResponseStreamEvent
@@ -270,6 +271,7 @@ class SandboxRunner:
         tools: ToolRegistry = NO_TOOLS,
         resumable: bool = True,
         meter: UsageMeter | None = None,
+        on_answer: Callable[[Job, str], Awaitable[None]] | None = None,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -288,10 +290,15 @@ class SandboxRunner:
         # evaluation run has no queue tables and no approvals, so it never looks.
         self.resumable = resumable
         self.meter = meter
+        # Called with the answer before memory generation, which can take minutes.
+        self.on_answer = on_answer
 
     async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
             raise ValueError("Set OPENAI_API_KEY and OPENAI_MODEL before running agent jobs")
+        # The SDK uploads traces, inputs and outputs included, unless told not to. Its memory
+        # phases build their own RunConfig, so only the process-wide switch reaches them.
+        set_tracing_disabled(True)
         # The host owns every MCP connection for the length of one job: it starts the
         # servers here, gives the agent proxy tools that go through control.invoke_tool,
         # and closes the server processes when the job ends.
@@ -395,6 +402,12 @@ class SandboxRunner:
                         ),
                         max_turns=20,
                     )
+                    output = result.final_output
+                    answer = (
+                        output.model_dump_json() if isinstance(output, BaseModel) else str(output)
+                    )
+                    if self.on_answer is not None and not result.interruptions:
+                        await self.on_answer(job, answer)
                 # Session close performs memory consolidation and snapshot persistence.
                 # The SDK logs memory errors instead of raising them. That includes a call the
                 # spending cap refused: the answer still stands, and the meter counts the refusal.
@@ -403,9 +416,7 @@ class SandboxRunner:
                         state=result.to_state().to_string(),
                         calls=tuple(pending_call(call) for call in result.interruptions),
                     )
-                if isinstance(result.final_output, BaseModel):
-                    return result.final_output.model_dump_json()
-                return str(result.final_output)
+                return answer
             finally:
                 save_state(state_path, sandbox.state)
         finally:
