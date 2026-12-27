@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 import pytest
+from agents import MaxTurnsExceeded
 from hypothesis import HealthCheck, Phase, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import (
@@ -473,7 +474,10 @@ class JobStates(RuleBasedStateMachine):
             result = worker.result
             if isinstance(result, Exception):
                 # A worker without its session cannot save anything, so its run ends in an error.
-                expected = isinstance(result, ModelFailed) or not worker.has_session
+                # A run that used up its model turns fails too, as it does with a real model.
+                expected = (
+                    isinstance(result, ModelFailed | MaxTurnsExceeded) or not worker.has_session
+                )
                 assert expected, f"the run failed with {result!r}"
                 result = "failed"
             self.world.seen[f"run ended: {result or 'nothing to do'}"] += 1
@@ -707,3 +711,20 @@ def test_the_steps_reach_the_states_they_claim(world):
     assert reached <= set(+world.seen)
     posts = [call.arguments["text"] for _, call in machine.calls if call.tool == POST]
     assert posts == ["a", "a"]
+
+
+@pytest.mark.integration
+def test_a_run_that_uses_up_its_turns_fails_its_job(world):
+    """The runner allows 20 model turns, and a random order can ask for more on one run."""
+    stamp = {"says": [Call(STAMP, "a", repeats=False)], "pick": 0, "server": "answers"}
+    machine = replay(
+        world,
+        [
+            ("a_goal", {"granted": "everywhere"}),
+            ("arrives", {"what": "plain task"}),
+            ("start_worker", {"server": "answers", "die_at": None}),
+            *[("model_takes_a_turn", stamp | {"die_at": None})] * 20,
+        ],
+    )
+    assert isinstance(machine.workers[0].result, MaxTurnsExceeded)
+    assert world.seen["run ended: failed"] == 1

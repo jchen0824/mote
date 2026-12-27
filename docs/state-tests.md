@@ -39,7 +39,7 @@ error fails the test too.
 - The operator approves, denies, tries to change a decision, or retries a failed job.
 - A worker starts, or a second one starts and must be turned away.
 - The model asks for one or two tools, repeats its last call under the same call id,
-  finishes, or fails.
+  finishes, or fails. A run that uses up its 20 model turns fails too.
 - The tool's server answers or reports an error.
 - The worker dies while it waits for the model or the server, or just before any one of
   its database statements or commits.
