@@ -82,6 +82,10 @@ still at least once: a worker that dies between the call and its commit leaves t
 call unrecorded, and the retry repeats it. Mote cannot know whether the server
 already acted.
 
+PostgreSQL cannot store a NUL character or half of a surrogate pair. Mote replaces them
+with U+FFFD, and NaN or infinity with null, in every tool call's arguments and result
+and in the job's answer, so none of them can lose a record or stop the queue.
+
 ## Host CLI tools
 
 The sandbox has no network, so a CLI that needs the network or a credential cannot
@@ -102,10 +106,9 @@ unusable pattern fails at startup, like the rest of a bad config.
 The process gets `PATH` and the variables named in `env_from_host`, and nothing else
 of the host environment: not `HOME`, not a variable another provider names. Its
 stdin is closed. Each of stdout and stderr is kept up to `max_output_bytes` and
-decoded as UTF-8, replacing what does not decode and any NUL byte (PostgreSQL cannot
-store NUL in JSON) with U+FFFD; the rest is read and dropped so a
-chatty program cannot fill memory or wedge on a full pipe, and the result sets
-`truncated` to `true`. That output is the tool's answer and is stored on its effect
+decoded as UTF-8, replacing what does not decode with U+FFFD; the rest is read and
+dropped so a chatty program cannot fill memory or wedge on a full pipe, and the result
+sets `truncated` to `true`. That output is the tool's answer and is stored on its effect
 row, so do not allow-list an argument that makes a program print a credential.
 
 None of this is a sandbox. The command runs with the worker's own privileges, so

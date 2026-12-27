@@ -1,5 +1,7 @@
 import json
+import math
 import os
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -68,6 +70,36 @@ approvals = Table(
     Column("decided_at", DateTime(timezone=True)),
     UniqueConstraint("pause_id", "call_id"),
 )
+
+
+# PostgreSQL stores neither NUL nor half of a surrogate pair, in text or in JSONB.
+UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def storable_text(value: str) -> str:
+    """Replace the characters PostgreSQL refuses with U+FFFD."""
+    return UNSTORABLE.sub("\ufffd", value)
+
+
+def storable_json(value: object) -> object:
+    """Copy a JSON value from a model or a tool so that JSONB accepts all of it.
+
+    Saving happens after a call has run, so a refused value would lose the record of
+    the call. NaN and the infinities are not JSON; they become null.
+    """
+    if isinstance(value, str):
+        return storable_text(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {storable_text(str(name)): storable_json(item) for name, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [storable_json(item) for item in value]
+    return value
+
+
+def storable_object(value: Mapping[str, object]) -> dict[str, object]:
+    return cast(dict[str, object], storable_json(value))
 
 
 def arguments_hash(arguments: Mapping[str, object]) -> str:
@@ -171,7 +203,7 @@ async def record_answer(engine: AsyncEngine, job: Job, answer: str) -> None:
                 jobs.c.status == "running",
                 jobs.c.attempts == job["attempts"] + 1,
             )
-            .values(status="completed", result=answer)
+            .values(status="completed", result=storable_text(answer))
         )
         if saved.rowcount != 1:
             raise RuntimeError("This attempt no longer owns the job")
