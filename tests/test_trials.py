@@ -312,12 +312,15 @@ def test_resume_extends_a_pilot_but_refuses_a_changed_experiment(tmp_path, live,
         run(tmp_path, *LIVE, "--trials", "2", "--resume", str(root))
     with pytest.raises(ValueError, match="limits changed"):
         run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root), "--wake-timeout", "60")
+    with pytest.raises(ValueError, match="model_price changed"):
+        cheaper = ("--model-price", "0.01", "0.01", "0.01", "0.01")
+        run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root), *cheaper)
     monkeypatch.setenv("SANDBOX_IMAGE", "python:3.13-slim")
     with pytest.raises(ValueError, match="sandbox_image changed"):
         run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root))
     monkeypatch.delenv("SANDBOX_IMAGE")
     monkeypatch.setenv("OPENAI_MODEL", "gpt-6.1-terra")
-    with pytest.raises(ValueError, match="model changed"):
+    with pytest.raises(ValueError, match="model, model_price changed"):
         run(tmp_path, *LIVE, "--trials", "3", "--resume", str(root))
     with pytest.raises(ValueError, match="no run.json"):
         run(tmp_path, "--resume", str(tmp_path / "missing"))

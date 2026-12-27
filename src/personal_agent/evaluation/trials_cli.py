@@ -168,6 +168,8 @@ async def execute(args: argparse.Namespace) -> int:
         "actor": args.actor,
         "model": settings.model if settings else None,
         "sandbox_image": settings.image if settings else None,
+        # One budget adds up spend across resumes, so every call must use the same rates.
+        "model_price": asdict(price) if price else None,
         "backend": args.backend,
         "scenarios": list(scenarios),
         "scenario_version": SCENARIO_VERSION,
