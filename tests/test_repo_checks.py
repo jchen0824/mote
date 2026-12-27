@@ -74,7 +74,8 @@ def test_conventional_commit_validation(subject, expected):
 
 
 def test_ci_gate_fails_when_tests_skip(tmp_path):
-    shutil.copy(ROOT / "tests/conftest.py", tmp_path / "conftest.py")
+    for name in ("conftest.py", "job_trace.py"):
+        shutil.copy(ROOT / "tests" / name, tmp_path / name)
     (tmp_path / "test_skip.py").write_text(
         "import pytest\ndef test_missing_service(): pytest.skip()\n"
     )

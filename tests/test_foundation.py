@@ -1,11 +1,9 @@
 import argparse
 import asyncio
-import json
 import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -340,19 +338,19 @@ def test_sdk_conversation_survives_new_engine(database):
 @pytest.mark.integration
 @pytest.mark.parametrize("dies_at", ["start", "complete"])
 def test_worker_dying_as_it_commits_leaves_the_job_to_the_next_one(database, monkeypatch, dies_at):
-    """The step is already in the step log then, so its transaction decides whether it counts."""
-
-    def last_logged_step():
-        log = Path(os.environ["MOTE_STEP_LOG"])
-        return json.loads(log.read_text().splitlines()[-1])["step"] if log.exists() else None
+    # run_once commits its lock first, then the start, then the result.
+    fatal_commit = {"start": 2, "complete": 3}[dies_at]
 
     async def scenario():
+        commits = 0
         engine = create_async_engine(database)
         successor = create_async_engine(database)
         commit = AsyncConnection.commit
 
         async def commit_or_die(connection):
-            if connection.engine is engine and last_logged_step() == dies_at:
+            nonlocal commits
+            commits += connection.engine is engine
+            if connection.engine is engine and commits == fatal_commit:
                 pid = await connection.scalar(text("SELECT pg_backend_pid()"))
                 async with successor.connect() as other:
                     # Wait up to 5 seconds for the session to end, so the commit cannot win.

@@ -63,49 +63,63 @@ uv run python formal/approval-flow/check_traces.py test-results/step-logs   # th
 uv run python formal/approval-flow/check_traces.py                          # the examples alone
 ```
 
-While `MOTE_STEP_LOG` names a file, `store.log_step` appends one line per state change,
-just before its commit: the step, and the job's status, saved pause and approval rows as
-the database then holds them. The `database` fixture gives every integration test its own
-file in `test-results/step-logs/`. A worker can die between the line and its commit, so
-each line names its transaction, and the fixture drops the lines PostgreSQL never
-committed. Each job becomes one trace, and TLC looks for a run of
-`ApprovalFlow` that takes the same steps and is in the logged state after each
-(`TraceApprovalFlow.tla`). The guards are fixed at the intended design there, so a check
-missing from the code fails the trace instead of relaxing the model.
+The app has no code for this. The `database` fixture adds the PostgreSQL triggers in
+`tests/job_trace.py` to the database it creates for each test. As a transaction commits,
+they record the state it leaves each job in (status, attempts, saved pause and approval
+rows) and each tool call it audited. A transaction that never commits leaves nothing, and
+a worker in a separate process is recorded like any other. The fixture saves the records
+to one file per test in `test-results/step-logs/`.
 
-| Logged step | Model action | Logged by |
+`check_traces.py` names each change by comparing the job before and after it. Each job
+becomes one trace, and TLC looks for a run of `ApprovalFlow` that takes the same steps and
+is in the recorded state after each (`TraceApprovalFlow.tla`). A change with no name is
+`unknown`, which the model never allows. The guards are fixed at the intended design
+there, so a check missing from the code fails the trace instead of relaxing the model.
+
+| Step | Recorded change | Model action |
 | --- | --- | --- |
-| `start`, `pause`, `complete`, `fail` | `WorkerStartsJob`, `WorkerSavesPause`, `WorkerCompletes`, `RunRaises` | `worker.run_once` |
-| `answer` | `WorkerCompletes`; that attempt's own `complete` or `fail` line must then leave the job as it is | `store.record_answer` |
-| `call` | `SdkInvokesTool` if the call got through, else no change | `control.invoke_tool` |
-| `decide` | `OperatorDecides` | `control.decide_approval` |
-| `retry` | `OperatorRetries` | `store.retry` |
-| `stop` | `EvaluationStopsJob` | `stop` in `evaluation/tools_cli.py`, at its job timeout |
+| `start` | one more attempt | `WorkerStartsJob` |
+| `pause` | `running` to `waiting_approval` | `WorkerSavesPause` |
+| `decide` | an approval row's decision | `OperatorDecides` |
+| `call` | a new `agent_action_attempts` row | `SdkInvokesTool` if the call got through, else no change |
+| `complete` | to `completed`, in the session of the worker that started the job | `WorkerCompletes` |
+| `answer` | to `completed`, in another session (`store.record_answer`) | `WorkerCompletes`; that attempt's own `complete` or `fail` must then leave the job as it is |
+| `fail` | to `failed` in the worker's session, or an error on a completed job | `RunRaises` |
+| `stop` | to `failed` in another session (`stop` in `evaluation/tools_cli.py`) | `EvaluationStopsJob` |
+| `retry` | `failed` to `queued` | `OperatorRetries` |
 
-- Exit 0: the model allows every logged step.
+No table holds the approval id a call was handed. `note_approvals` in `tests/job_trace.py`
+wraps `control._decide` during tests and passes that id to the trigger in a setting that
+lasts for the call's transaction.
+
+- Exit 0: the model allows every step.
 - Exit 1: a run took a step the model forbids. The steps up to it are printed. Decide
   whether the code or the model is wrong as below.
 - Exit 2: the check cannot be trusted. Every run first judges two allowed examples and one
   forbidden example per rule (`FORBIDDEN`), each of which must stop at its known step.
-  It also requires every kind of step in `MUST_LOG` to appear in the logs, so running a
+  It also requires every kind of step in `MUST_LOG` to appear, so running a
   few tests by hand ends here too.
 
 What a trace does not show:
 
 - Only orderings the integration tests produce are checked, one job at a time.
-- A tool call logs the approval id it was handed, not the provider's call id, so a
+- A tool call records the approval id it was handed, not the provider's call id, so a
   resume that hands one approved call another approved call's id passes when the tool and
   arguments are the same.
-- A crash or a lost session writes no line. A second `start` is read as one of them; the
-  lock itself is not logged. A replaced worker that still saves a result is caught.
-- `store.record_answer` works on a pooled connection, so a run that lost its session can
-  still save its answer while no other worker has started the job. The model only lets a
-  worker with its session finish a job, so a test that logs this fails the check until
+- A tool call made in a separate process, as one crash test does, or refused as malformed
+  is recorded without its approval id, as if the tool needed none.
+- A crash or a lost session leaves no line. A second `start` is read as one of them; the
+  lock itself is not recorded. A replaced worker that still saves its result is caught.
+  One that saves its answer early is not, because `store.record_answer` uses a pooled
+  session. `test_an_attempt_that_lost_the_job_cannot_save_its_answer` covers that.
+- For the same reason, a run that lost its session can still save its answer while no other worker has started the job. The model only lets a
+  worker with its session finish a job, so a test that does this fails the check until
   the model has that step.
-- A decision or retry that raises changes nothing and is not logged.
+- A decision or retry that raises changes nothing and is not recorded.
 - For a tool that needs no approval, only the job's status is checked. Grants, goal
   state, deduplication, argument allow lists and what a tool did are not in the model.
-- `enqueue` and `ingest` are not logged, so a trace starts at the first `start` or call.
+- `enqueue` and `ingest` are not steps, so a trace starts at the first `start` or call.
+- Tests marked `untraced` replace the schema, and the triggers with it.
 
 Read every result with the pstack `/statechart` skill: on a violation it tells the
 shortest path in plain words, and on a pass it draws how the job moves between states.
@@ -200,17 +214,18 @@ pass, and `--ci` requires that.
 Coverage: `src/personal_agent/control.py` (`decide_approval`, `invoke_tool`, `_decide`,
 `_decide_plain`, `_approved`), `src/personal_agent/worker.py` (`run_once`, `_pause`),
 `src/personal_agent/runtime.py` (`build_tools`, the tools' approval ids, paused-run
-resume), `src/personal_agent/store.py` (`paused_run`, `record_answer`, `retry`, `log_step`),
+resume), `src/personal_agent/store.py` (`paused_run`, `record_answer`, `retry`),
 `src/personal_agent/models.py` (`Paused`),
 `src/personal_agent/evaluation/tools_cli.py` (`stop`).
 
-Sync commit: `782d117`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
+Sync commit: `3b8e7d7`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
 files that changed since then. Move the sync commit forward, in both places, only after
 you have read the changed code against the tables above and the spec still describes it.
 
-Code that commits a new kind of change to a job's status, saved run or approvals must
-call `store.log_step` in that transaction. Without it, the next logged step usually shows a
-state the model did not expect, and the trace fails there.
+A new kind of change to a job's status, saved run or approvals needs no extra code to be
+recorded. The trace check fails on it until `name_steps` in `check_traces.py` can name it
+and the model allows it. If the change is in a new table, add a trigger for that table to
+`tests/job_trace.py`.
 
 When a change is intended (a new status, a new decision, a new guard): add the variable,
 action or constant to `ApprovalFlow.tla` with a comment naming the code, add its snippet

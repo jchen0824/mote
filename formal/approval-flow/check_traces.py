@@ -1,12 +1,13 @@
-"""Check the job steps that real runs logged against ApprovalFlow.tla.
+"""Check the job steps that real runs took against ApprovalFlow.tla.
 
     uv run python formal/approval-flow/check_traces.py test-results/step-logs
     uv run python formal/approval-flow/check_traces.py          # the examples alone
 
-`store.log_step` writes one JSON line per state change to the file MOTE_STEP_LOG names;
-the `database` test fixture gives each test its own file. Every job in those files
-becomes one trace, and TLC looks for a run of the model that takes the same steps and
-is in the logged database state after each.
+In each test's database, the triggers in tests/job_trace.py record the state every
+transaction left a job in, and every tool call. The `database` fixture saves them to one
+file per test. `name_steps` works out which step each change was, every job becomes one
+trace, and TLC looks for a run of the model that takes the same steps and is in the
+recorded state after each.
 
 Every run also checks the EXAMPLES below: two allowed traces, and one per rule the model
 must enforce, broken at a known step. A checker that accepts a forbidden trace, or stops
@@ -49,7 +50,7 @@ OUTCOMES = {
     "denied_inactive_job": "inactive",
 }
 
-# A passing run must have logged each of these at least once, or it proves too little.
+# A passing run must have recorded each of these at least once, or it proves too little.
 MUST_LOG = (
     "start",
     "start after a lost worker",
@@ -73,8 +74,62 @@ class Trace(NamedTuple):
     lines: list[Line]
 
 
+def name_steps(changes: list[Line]) -> list[Line]:
+    """Name each recorded change of one job by comparing the job before and after it.
+
+    A change that is no step of the model is named "unknown", which the model never allows.
+    """
+    steps: list[Line] = []
+    before: Line | None = None
+    attempts: dict[int, int] = {}  # by the worker session that started each
+    for line in changes:
+        if "call" in line:
+            seen = {"needs_approval": False, "approval_id": None, "arguments_hash": ""}
+            steps.append({**line, "step": "call", **seen, **line["call"]})
+        elif before is None and line["status"] == "queued":
+            pass  # enqueued, which is where the model starts
+        elif before is None:
+            steps.append({**line, "step": "unknown"})
+        elif line["status"] != "completed" and all(
+            line[key] == before[key]
+            for key in ("status", "attempts", "saved_pause_id", "approvals")
+        ):
+            pass  # a new prompt or due time, which the model leaves out
+        else:
+            steps.append({**line, **_name_change(before, line, attempts)})
+        before = line
+    return steps
+
+
+def _name_change(before: Line, after: Line, attempts: dict[int, int]) -> Line:
+    session = after["session"]
+    if after["attempts"] > before["attempts"]:
+        attempts[session] = after["attempts"]
+        return {"step": "start", "attempt": after["attempts"]}
+    decisions = {row["id"]: row["decision"] for row in before["approvals"]}
+    for row in after["approvals"]:
+        if row["decision"] != decisions.get(row["id"], row["decision"]):
+            approve = row["decision"] == "approved"
+            return {"step": "decide", "approval_id": row["id"], "approve": approve}
+    # store.record_answer runs outside the worker's session, so it gets the latest attempt.
+    by_worker = session in attempts
+    attempt = attempts.get(session, after["attempts"])
+    match before["status"], after["status"]:
+        case "running", "waiting_approval":
+            return {"step": "pause", "attempt": attempt}
+        case "failed", "queued":
+            return {"step": "retry"}
+        case "completed", "completed":
+            return {"step": "fail" if after["error"] else "complete", "attempt": attempt}
+        case _, "completed":
+            return {"step": "complete" if by_worker else "answer", "attempt": attempt}
+        case _, "failed":
+            return {"step": "fail", "attempt": attempt} if by_worker else {"step": "stop"}
+    return {"step": "unknown"}
+
+
 def read_logs(directory: Path) -> list[Trace]:
-    """One trace per job, in the order its steps were logged."""
+    """One trace per job that took a step, in the order its steps happened."""
     traces = []
     for path in sorted(directory.glob("*.jsonl")):
         by_job: dict[str, list[Line]] = {}
@@ -82,7 +137,8 @@ def read_logs(directory: Path) -> list[Trace]:
             line = json.loads(text)
             by_job.setdefault(line["job_id"], []).append(line)
         for number, lines in enumerate(by_job.values(), 1):
-            traces.append(Trace(f"{path.stem}, job {number}", lines))
+            if steps := name_steps(lines):
+                traces.append(Trace(f"{path.stem}, job {number}", steps))
     return traces
 
 
@@ -334,6 +390,10 @@ def _evaluation_stops_a_waiting_job(lines: list[Line]) -> None:
     lines.insert(3, {**copy.deepcopy(lines[2]), "step": "stop", "status": "failed"})
 
 
+def _finished_job_changes_again(lines: list[Line]) -> None:
+    lines.append({**copy.deepcopy(lines[6]), "step": "unknown", "status": "queued"})
+
+
 def _replaced_worker_saves_its_result(lines: list[Line]) -> None:
     lines.insert(5, {**copy.deepcopy(lines[4]), "attempt": 3})
 
@@ -368,6 +428,7 @@ FORBIDDEN: dict[str, tuple[Callable[[list[Line]], None], int]] = {
     "an evaluation stops a job that waits for the operator": (_evaluation_stops_a_waiting_job, 3),
     "a replaced worker saves its result": (_replaced_worker_saves_its_result, 7),
     "a replaced worker saves its answer early": (_replaced_worker_saves_its_answer, 7),
+    "a finished job changes again": (_finished_job_changes_again, 7),
     "a failure after the answer reopens the job": (_failure_after_the_answer_reopens_the_job, 7),
 }
 
@@ -410,7 +471,7 @@ def explain(trace: Trace, stop: int) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("logs", type=Path, nargs="?", help="directory of *.jsonl step logs")
+    parser.add_argument("logs", type=Path, nargs="?", help="directory of *.jsonl files")
     args = parser.parse_args()
     if shutil.which("java") is None:
         print("java not found: install a JDK 11 or newer", file=sys.stderr)
@@ -419,7 +480,7 @@ def main() -> int:
     known = examples()
     real = read_logs(args.logs) if args.logs else []
     if args.logs and not real:
-        print(f"No step logs in {args.logs}; run the integration tests first", file=sys.stderr)
+        print(f"No recorded steps in {args.logs}; run the integration tests first", file=sys.stderr)
         return 2
     try:
         found = stops(tla_jar(), [trace for trace, _ in known] + real)
@@ -438,7 +499,7 @@ def main() -> int:
         return 0
 
     logged = Counter(kind for trace in real for kind in kinds(trace))
-    print(f"\nChecked {len(real)} job runs, {sum(logged.values())} logged steps:")
+    print(f"\nChecked {len(real)} job runs, {sum(logged.values())} steps:")
     for kind, count in sorted(logged.items()):
         print(f"  {count:4} {kind}")
     refused = [
@@ -452,9 +513,9 @@ def main() -> int:
         print(f"\n{len(refused)} of {len(real)} job runs left the model.")
         return 1
     if missing := [kind for kind in MUST_LOG if not logged[kind]]:
-        print(f"\nNo run logged: {', '.join(missing)}. The check would miss a bug there.")
+        print(f"\nNo run took: {', '.join(missing)}. The check would miss a bug there.")
         return 2
-    print("The model allows every logged step.")
+    print("The model allows every step.")
     return 0
 
 

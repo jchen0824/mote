@@ -11,7 +11,6 @@ from .store import (
     approvals,
     arguments_hash,
     jobs,
-    log_step,
     paused_runs,
     storable_object,
     storable_text,
@@ -61,8 +60,6 @@ async def run_once(
             .where(jobs.c.id == job["id"])
             .values(status="running", attempts=jobs.c.attempts + 1, error=None)
         )
-        attempt = job["attempts"] + 1
-        await log_step(connection, job["id"], "start", attempt=attempt)
         await connection.commit()
         try:
             result = await runner(job)
@@ -77,12 +74,10 @@ async def run_once(
                     error=type(error).__name__,
                 )
             )
-            await log_step(connection, job["id"], "fail", attempt=attempt)
             await connection.commit()
             raise
         if isinstance(result, Paused):
             await _pause(connection, job["id"], result)
-            await log_step(connection, job["id"], "pause", attempt=attempt)
             await connection.commit()
             return "waiting_approval"
         await connection.execute(delete(paused_runs).where(paused_runs.c.job_id == job["id"]))
@@ -91,7 +86,6 @@ async def run_once(
             .where(jobs.c.id == job["id"])
             .values(status="completed", result=storable_text(result))
         )
-        await log_step(connection, job["id"], "complete", attempt=attempt)
         await connection.commit()
         return "completed"
 
