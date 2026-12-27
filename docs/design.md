@@ -19,7 +19,9 @@ when the worker is cancelled. A running job left behind by an interrupted worker
 The initial workload prepares private drafts and files. The Docker sandbox has
 networking disabled. Model calls happen in the host SDK process. Connector credentials,
 external delivery, webhooks, automatic follow-up tools, and a user interface are future
-increments. SDK tracing is disabled for this starter.
+increments. The SDK can upload traces of model and tool inputs and outputs to OpenAI.
+`SandboxRunner` turns that off for the whole process, including the SDK's memory phases.
+Tracing is for debugging only: to use it, change that call in a local checkout.
 
 Execution is at least once. A crash after a model action can cause work to repeat.
 The database holds one result per job.
