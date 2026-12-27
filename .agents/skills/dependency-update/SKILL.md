@@ -7,7 +7,15 @@ description: Use when reviewing, ordering, merging, or verifying dependency upda
 
 Dependency updates are merged one at a time, each verified on current `main`,
 and a runtime update is checked against a real model before it merges.
-Merging, closing, and live runs that spend money need the user's instruction.
+Merge a ready update without asking, then report what merged. Closing an update and
+live runs that spend money still need the user's instruction.
+
+An update is ready when it meets the merge conditions in
+[AGENTS.md](../../../AGENTS.md#merging-your-own-pull-request) and, for a runtime
+dependency, the live model check in section 4 passed on that exact commit. Put the proof
+in a comment, because Dependabot rewrites its descriptions. Ask before merging an update
+that also changes something on that section's ask-first list, such as a CI action bump,
+which edits a workflow.
 
 ## 1. Review each pull request
 
@@ -60,7 +68,7 @@ shows as skipped. For each update, in order:
    version you merge may not be the one you reviewed. Review the new version's
    notes before merging it.
 3. For a runtime dependency, run the live model check in section 4 on that head.
-4. Squash-merge, pinned to that head SHA.
+4. If it is ready, squash-merge, pinned to that head SHA.
 5. Wait for `quality`, `integration` and `hud` to pass on the new `main` before
    the next merge.
 6. Close the Linear issue. Dependabot PRs don't name the issue key, so Linear
