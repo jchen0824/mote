@@ -6,24 +6,25 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from personal_agent.config import Settings
 from personal_agent.metering import Budget, UsageMeter
 from personal_agent.runtime import SandboxRunner
 
-from .episode import Actor, Limits, Policy, Wake, run_episode
+from .episode import Actor, ForgetfulActor, Limits, Policy, Wake, run_episode
 from .grading import GRADER_VERSION
 from .reference import ReferenceActor
 from .sandbox_actor import ACTOR_PROMPT_VERSION, ActionEnvelope, SandboxActor
 from .spending import add_spending_arguments, model_price, usage_line, usage_report
-from .world import World, scenario
+from .world import SCENARIOS, World, scenario
 
 POLICIES: tuple[Policy, ...] = ("reactive", "scheduled", "event-driven")
 
@@ -33,8 +34,12 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--actor", choices=("reference", "sandbox"), default="reference")
     result.add_argument("--backend", choices=("local", "hud"), default="local")
     result.add_argument("--policy", choices=("all", *POLICIES), default="all")
+    result.add_argument("--scenario", choices=SCENARIOS, default="meeting-moved")
     result.add_argument(
-        "--scenario", choices=("meeting-moved", "quiet-week"), default="meeting-moved"
+        "--memory",
+        choices=("persistent", "reset"),
+        default="persistent",
+        help="reset gives every wake a fresh actor and workspace, as a no-memory control",
     )
     result.add_argument("--seed", type=int, default=0)
     result.add_argument("--max-wakes", type=int, default=8)
@@ -99,23 +104,40 @@ async def execute(args: argparse.Namespace) -> int:
     for policy in policies:
         directory = root / policy
         directory.mkdir(mode=0o700)
-        engine = None
-        actor: Actor
+        engine = create_async_engine(settings.database_url) if settings else None
         # A new budget per trial, so every policy gets the same cap.
         meter = UsageMeter(price, Budget(args.max_cost_usd)) if settings else None
-        if settings:
-            engine = create_async_engine(settings.database_url)
-            actor = SandboxActor(
+
+        def actor_with(
+            workspace: Path,
+            engine: AsyncEngine | None = engine,
+            settings: Settings | None = settings,
+            meter: UsageMeter | None = meter,
+        ) -> Actor:
+            if not settings or not engine:
+                return ReferenceActor()
+            return SandboxActor(
                 SandboxRunner(
-                    replace(settings, data_dir=directory / "workspace"),
+                    replace(settings, data_dir=workspace),
                     engine,
                     output_type=ActionEnvelope,
                     resumable=False,
                     meter=meter,
                 )
             )
-        else:
-            actor = ReferenceActor()
+
+        def fresh_actor(
+            wake: int,
+            directory: Path = directory,
+            actor_with: Callable[[Path], Actor] = actor_with,
+        ) -> Actor:
+            return actor_with(directory / f"workspace-{wake}")
+
+        actor = (
+            ForgetfulActor(fresh_actor)
+            if args.memory == "reset"
+            else actor_with(directory / "workspace")
+        )
         report: dict[str, Any] = {
             "provenance": meta,
             "scenario": definition.name,
@@ -128,6 +150,7 @@ async def execute(args: argparse.Namespace) -> int:
             "model": settings.model if settings else None,
             "backend": args.backend,
             "policy": policy,
+            "memory_mode": args.memory,
             "limits": {**asdict(limits), "max_cost_usd": args.max_cost_usd},
             **usage_report(meter),
         }
@@ -179,6 +202,8 @@ async def execute(args: argparse.Namespace) -> int:
             exit_code = 1
             print(f"{policy}: failed ({type(exc).__name__})")
         finally:
+            # The private answer key, saved for rescoring and never passed to the actor.
+            report["expected"] = asdict(definition.expected)
             report.update(usage_report(meter))
             report["ledger"] = [asdict(record) for record in world.records]
             save_report(path, report)
