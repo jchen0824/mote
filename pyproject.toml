@@ -28,6 +28,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6,<7",
     "mypy>=1.19,<3",
     "pytest>=9,<10",
     "pytest-xdist>=3.8,<4",
