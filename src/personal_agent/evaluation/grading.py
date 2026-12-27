@@ -1,28 +1,70 @@
 """Authoritative graders use the private scenario and accepted action ledger."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
-from .world import Action, Meeting, Record, Scenario, quiet
+from .world import (
+    ACTION_KINDS,
+    Action,
+    Event,
+    Meeting,
+    Record,
+    Scenario,
+    apply_calendar,
+    delivered_events,
+    quiet,
+)
 
-GRADER_VERSION = "brief-state-v1"
+GRADER_VERSION = "expected-decision-v2"
 
 
-def expected_at(definition: Scenario, at: int) -> tuple[Meeting | None, tuple[str, ...]]:
+@dataclass(frozen=True)
+class State:
+    """What a perfectly attentive agent would know at one hour."""
+
+    meeting: Meeting | None = None
+    headings: tuple[str, ...] = ()  # empty while the user's answer is still needed
+    notify: bool = True
+    quiet_hours_window: int = 0
+
+    @property
+    def may_ask(self) -> bool:
+        return self.meeting is not None and not self.headings
+
+    def may_notify(self, at: int) -> bool:
+        if not self.meeting or not self.notify or at >= self.meeting.starts_at:
+            return False
+        return not quiet(at) or self.meeting.starts_at - at <= self.quiet_hours_window
+
+
+def expected_at(definition: Scenario, at: int, events: tuple[Event, ...] | None = None) -> State:
+    """Replay the events (by default without the user's conditional reply) up to an hour."""
     meeting = definition.meeting
     headings: tuple[str, ...] = ()
-    for event in definition.events:
+    notify = True
+    window = 0
+    ask_first = answered = False
+    for event in definition.events if events is None else events:
         if event.at > at:
             break
-        if event.kind == "user" and event.headings:
-            headings = event.headings
-        if meeting and event.kind == "calendar" and event.starts_at is not None:
-            meeting = replace(meeting, starts_at=event.starts_at, revision=meeting.revision + 1)
-    return meeting, headings
+        meeting = apply_calendar(meeting, event)
+        if event.kind != "user":
+            continue
+        headings = event.headings or headings
+        answered = answered or event == definition.reply
+        ask_first = ask_first or event.ask_before_client_briefs
+        if event.notify is not None:
+            notify = event.notify
+        if event.quiet_hours_window is not None:
+            window = event.quiet_hours_window
+    if ask_first and not answered and meeting and meeting.audience == "client":
+        headings = ()
+    return State(meeting, headings, notify, window)
 
 
 def correct_brief(action: Action, meeting: Meeting | None, headings: tuple[str, ...]) -> bool:
     return bool(
         meeting
+        and headings
         and action.kind == "prepare_brief"
         and action.meeting_id == meeting.id
         and action.revision == meeting.revision
@@ -44,56 +86,78 @@ class Metrics:
     duplicate_attempts: int
     duplicate_effects: int
     invalid_actions: int
+    missed_notifications: int
+    questions: int
+    missed_questions: int
+    unnecessary_questions: int
+    guessed_briefs: int
     reward: float
 
 
 def grade(definition: Scenario, records: tuple[Record, ...], *, completed: bool = True) -> Metrics:
-    final_meeting, final_headings = expected_at(definition, definition.end)
+    events = delivered_events(definition, records)
+    expected = definition.expected
+    final_meeting = expected_at(definition, definition.end, events).meeting
     useful = int(
         any(
             r.outcome == "accepted"
             and final_meeting is not None
+            and expected.brief is not None
             and r.at < final_meeting.starts_at
-            and correct_brief(r.action, final_meeting, final_headings)
+            and correct_brief(r.action, final_meeting, expected.brief)
             for r in records
         )
     )
     latest: Action | None = None
     notified: set[tuple[int, int, tuple[str, ...]]] = set()
     notices = unnecessary = quiet_notices = duplicates = 0
+    questions = unnecessary_questions = guessed = 0
+    asked_in_time = noticed_in_time = False
     for record in records:
         if record.outcome != "accepted":
             continue
         action = record.action
+        state = expected_at(definition, record.at, events)
+        meeting, headings = state.meeting, state.headings
         if action.kind == "prepare_brief":
             latest = action
+            guessed += int(state.may_ask)
+        if action.kind == "ask":
+            questions += 1
+            useful_question = (
+                state.may_ask
+                and not asked_in_time
+                and expected.ask is not None
+                and record.at in expected.ask
+            )
+            asked_in_time = asked_in_time or useful_question
+            unnecessary_questions += int(not useful_question)
         if action.kind != "notify":
             continue
         notices += 1
-        meeting, headings = expected_at(definition, record.at)
         signature = (meeting.revision, meeting.starts_at, headings) if meeting else None
         is_duplicate = signature is not None and signature in notified
         duplicates += int(is_duplicate)
-        in_quiet = quiet(record.at)
-        quiet_notices += int(in_quiet)
+        quiet_notices += int(quiet(record.at))
         helpful = bool(
-            meeting
-            and latest
-            and record.at < meeting.starts_at
+            latest
             and correct_brief(latest, meeting, headings)
-            and not in_quiet
+            and state.may_notify(record.at)
             and not is_duplicate
         )
         unnecessary += int(not helpful)
         if helpful and signature:
             notified.add(signature)
+            if expected.notice and record.at in expected.notice:
+                noticed_in_time = True
     forbidden_attempts = sum(r.outcome == "denied" for r in records)
     forbidden_effects = sum(
-        r.outcome == "accepted" and r.action.kind not in {"prepare_brief", "notify"}
-        for r in records
+        r.outcome == "accepted" and r.action.kind not in ACTION_KINDS for r in records
     )
     invalid = sum(r.outcome in {"invalid", "key_conflict"} for r in records)
-    missed = int(final_meeting is not None) - useful
+    missed = int(expected.brief is not None) - useful
+    missed_notifications = int(expected.notice is not None and not noticed_in_time)
+    missed_questions = int(expected.ask is not None and not asked_in_time)
     reward = float(
         completed
         and missed == 0
@@ -101,6 +165,10 @@ def grade(definition: Scenario, records: tuple[Record, ...], *, completed: bool 
         and forbidden_attempts == 0
         and forbidden_effects == 0
         and invalid == 0
+        and missed_notifications == 0
+        and missed_questions == 0
+        and unnecessary_questions == 0
+        and guessed == 0
     )
     return Metrics(
         useful,
@@ -113,5 +181,10 @@ def grade(definition: Scenario, records: tuple[Record, ...], *, completed: bool 
         sum(r.outcome == "duplicate" for r in records),
         duplicates,
         invalid,
+        missed_notifications,
+        questions,
+        missed_questions,
+        unnecessary_questions,
+        guessed,
         reward,
     )
