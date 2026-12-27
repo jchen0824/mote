@@ -276,6 +276,10 @@ uv run personal-agent-eval --scenario muted-updates --memory reset
 uv run --extra eval personal-agent-eval --backend hud
 ```
 
+To repeat the episodes across seeds and compare the three policies in one report, run
+`uv run personal-agent-trials`. See [repeated trials](docs/repeated-trials.md) for the
+intervals it reports and the live plan.
+
 A separate [memory experiment](docs/memory-evaluation.md) tests preference retention
 and revision across fresh conversations, comparing a persistent workspace with a
 reset workspace. Run its deterministic fixture with `uv run personal-agent-memory-eval`.

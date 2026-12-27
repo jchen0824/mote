@@ -128,8 +128,9 @@ Hosted traces require an intentional decision about what data is uploaded.
    identical hidden-answer recall prompts and a fresh-workspace control.
 6. Done: [richer proactive scenarios](evaluation.md#scenarios), with matched pairs in
    which only a remembered preference changes the right action.
-7. Next: repeated model trials and uncertainty, blinded
-   usefulness review, then optional hosted execution.
+7. Done: [repeated-trial runner](repeated-trials.md) with uncertainty for the wake
+   policies; its live runs are pending.
+8. Next: live repeated trials, blinded usefulness review, then optional hosted execution.
 
 ## Sources inspected on November 16, 2026
 

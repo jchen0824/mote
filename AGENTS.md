@@ -203,6 +203,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   Only public observations reach the model; private fixtures stay on the host.
   The memory experiment probes retention and revision without prior answers in
   observations; its reset arm removes all workspace state, not just SDK memory.
+  `trials.py` plans repeated wake-policy trials and summarizes their saved reports; it
+  stays free of SDK, HUD and runtime imports. `trials_cli.py` runs them; one
+  `--allow-live-wakes` total and one `--max-cost-usd` budget cover a whole paid run.
   The registry-tools scenario runs one job through the real worker and grants and is
   graded from the audit log and a stand-in MCP server's journal, never the actor's claims.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes

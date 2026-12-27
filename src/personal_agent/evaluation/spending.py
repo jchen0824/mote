@@ -18,12 +18,19 @@ def dollars(value: str) -> float | None:
         raise argparse.ArgumentTypeError("must be more than 0 dollars, or none") from None
 
 
-def add_spending_arguments(parser: argparse.ArgumentParser) -> None:
+def add_spending_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    default: float | None = DEFAULT_MAX_COST_USD,
+    cap_help: str = (
+        "stop a trial's model calls at this estimated cost, or none (default: %(default)s)"
+    ),
+) -> None:
     parser.add_argument(
         "--max-cost-usd",
         type=dollars,
-        default=DEFAULT_MAX_COST_USD,
-        help="stop a trial's model calls at this estimated cost, or none (default: %(default)s)",
+        default=default,
+        help=cap_help,
     )
     parser.add_argument(
         "--model-price",
