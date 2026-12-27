@@ -14,6 +14,7 @@ import asyncio
 from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -28,6 +29,7 @@ from sqlalchemy.util import await_only
 
 from personal_agent import runtime
 from personal_agent.config import Settings
+from personal_agent.store import record_answer
 from personal_agent.worker import run_once
 
 # How the server ends a call: "dies" means it did the work and the worker died waiting.
@@ -162,7 +164,12 @@ class Worker:
         self.dead = asyncio.Event()
         self.turn: asyncio.Future | None = None
         settings = Settings(self.database, self.directory / uuid4().hex, "scripted", "unused")
-        runner = runtime.SandboxRunner(settings, self.engine, tools=self.tools)
+        runner = runtime.SandboxRunner(
+            settings,
+            self.engine,
+            tools=self.tools,
+            on_answer=partial(record_answer, self.engine),
+        )
 
         async def run(job):
             self.job_id = job["id"]

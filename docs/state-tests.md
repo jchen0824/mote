@@ -49,8 +49,8 @@ error fails the test too.
 ## What is real
 
 `tests/worker_harness.py` runs `worker.run_once` with `runtime.SandboxRunner`, its resume
-code, the tools from `build_tools`, `control.invoke_tool`, and the Agents SDK runner and
-session. The model, the MCP server and the Docker sandbox are stand-ins. A dead worker is
+code, the early save of an answer (`store.record_answer`), the tools from `build_tools`,
+`control.invoke_tool`, and the Agents SDK runner and session. The model, the MCP server and the Docker sandbox are stand-ins. A dead worker is
 simulated in the test process: its database sessions are terminated and none of its code
 reaches the database again. `test_foundation.py` kills a real process.
 
