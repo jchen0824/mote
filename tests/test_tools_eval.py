@@ -1,6 +1,5 @@
 """The registry-tool scenario reports allowed and denied calls from the audit log."""
 
-import argparse
 import asyncio
 import json
 import os
@@ -24,6 +23,7 @@ from personal_agent.evaluation.tools_scenario import (
     registry_config,
     tools_scenario,
 )
+from personal_agent.metering import SpendingCapReached
 from personal_agent.store import enqueue
 from personal_agent.tools import load_registry
 
@@ -88,7 +88,9 @@ def test_the_scenario_registry_allow_lists_both_tools_and_the_goal_grants_one(tm
 
 
 def run_cli(tmp_path, actor):
-    args = argparse.Namespace(actor=actor, seed=0, job_timeout=300, output_dir=tmp_path)
+    # The scripted model has no published price; a real run must name one or drop the cap.
+    options = ["--actor", actor, "--model-price", "1", "0.1", "1", "2"]
+    args = tools_cli.parser().parse_args([*options, "--output-dir", str(tmp_path)])
     code = asyncio.run(tools_cli.execute(args))
     [report] = tmp_path.glob("*/report.json")
     return code, json.loads(report.read_text())
@@ -106,7 +108,7 @@ def test_the_reference_actor_runs_through_the_worker_and_earns_the_reward(
     assert report["metrics"]["allowed_calls"] == 1 and report["metrics"]["denied_calls"] == 0
     assert [a["outcome"] for a in report["ledger"]] == ["read", "accepted", "accepted"]
     assert report["served"] == [SEND]
-    assert report["limits"] == {"job_timeout_seconds": 300}
+    assert report["limits"] == {"job_timeout_seconds": 300, "max_cost_usd": 1.0}
 
 
 @pytest.mark.integration
@@ -200,6 +202,21 @@ def test_a_runner_that_fails_partway_is_still_graded(database, tmp_path, monkeyp
 
 
 @pytest.mark.integration
+def test_a_run_stopped_by_the_spending_cap_is_budget_exhausted(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("EVAL_DATABASE_URL", database)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    async def spend_everything(self, job):
+        raise SpendingCapReached("spent")
+
+    monkeypatch.setattr(tools_cli.ReferenceToolsRunner, "__call__", spend_everything)
+    code, report = run_cli(tmp_path, "reference")
+    assert code == 1 and report["status"] == "budget_exhausted"
+    assert report["error"] == "spend_limit" and report["job"]["status"] == "failed"
+    assert report["metrics"]["reward"] == 0
+
+
+@pytest.mark.integration
 def test_a_timed_out_run_is_failed_graded_and_frees_the_database(database, tmp_path, monkeypatch):
     monkeypatch.setenv("EVAL_DATABASE_URL", database)
     monkeypatch.delenv("DATABASE_URL", raising=False)
@@ -211,9 +228,8 @@ def test_a_timed_out_run_is_failed_graded_and_frees_the_database(database, tmp_p
 
     with monkeypatch.context() as patch:
         patch.setattr(tools_cli.ReferenceToolsRunner, "__call__", hang_after_the_calls)
-        args = argparse.Namespace(
-            actor="reference", seed=0, job_timeout=2, output_dir=tmp_path / "slow"
-        )
+        options = ["--job-timeout", "2", "--output-dir", str(tmp_path / "slow")]
+        args = tools_cli.parser().parse_args(options)
         assert asyncio.run(tools_cli.execute(args)) == 1
     [path] = (tmp_path / "slow").glob("*/report.json")
     report = json.loads(path.read_text())
@@ -235,9 +251,8 @@ def test_a_timeout_before_the_worker_claims_the_job_still_frees_the_database(
 
     with monkeypatch.context() as patch:
         patch.setattr(tools_cli, "run_once", never_claims)
-        args = argparse.Namespace(
-            actor="reference", seed=0, job_timeout=0.5, output_dir=tmp_path / "unclaimed"
-        )
+        options = ["--job-timeout", "0.5", "--output-dir", str(tmp_path / "unclaimed")]
+        args = tools_cli.parser().parse_args(options)
         assert asyncio.run(tools_cli.execute(args)) == 1
     [path] = (tmp_path / "unclaimed").glob("*/report.json")
     report = json.loads(path.read_text())

@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from personal_agent.cli import timestamp
-from personal_agent.store import enqueue, list_jobs, retry
+from personal_agent.store import enqueue, list_jobs, record_answer, retry
 from personal_agent.worker import WORKSPACE_LOCK, run_once
 
 
@@ -70,6 +70,105 @@ def test_concurrent_workers_and_completed_job(database):
             assert row["status"] == "completed"
         finally:
             release.set()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_an_early_answer_is_visible_while_the_next_job_waits_for_memory(database):
+    async def scenario():
+        engine = create_async_engine(database)
+        answered = asyncio.Event()
+        memory_done = asyncio.Event()
+        order = []
+
+        async def slow_memory(job):
+            await record_answer(engine, job, "Verified draft")
+            answered.set()
+            await memory_done.wait()
+            order.append("memory saved")
+            return "Verified draft"
+
+        async def following(job):
+            order.append(job["prompt"])
+            return "Second answer"
+
+        try:
+            first_id = await enqueue(engine, "First", datetime.now(UTC), "first")
+            await enqueue(engine, "Second", datetime.now(UTC), "second")
+            first = asyncio.create_task(run_once(engine, slow_memory))
+            await asyncio.wait_for(answered.wait(), timeout=5)
+            rows = {row["id"]: row for row in await list_jobs(engine)}
+            assert rows[first_id]["status"] == "completed"
+            assert rows[first_id]["result"] == "Verified draft"
+            # The second job is due, but the workspace is still in use.
+            assert await run_once(engine, following) is None
+            memory_done.set()
+            assert await first == "completed"
+            assert await run_once(engine, following) == "completed"
+            assert order == ["memory saved", "Second"]
+        finally:
+            memory_done.set()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_a_failure_after_the_answer_keeps_the_job_completed(database):
+    async def scenario():
+        engine = create_async_engine(database)
+
+        async def snapshot_fails(job):
+            await record_answer(engine, job, "Verified draft")
+            raise OSError("disk full")
+
+        async def unexpected(job):
+            pytest.fail("An answered job must not run again")
+
+        try:
+            job_id = await enqueue(engine, "Prepare brief", datetime.now(UTC), "brief")
+            with pytest.raises(OSError):
+                await run_once(engine, snapshot_fails)
+            row = (await list_jobs(engine))[0]
+            assert (row["status"], row["result"], row["error"]) == (
+                "completed",
+                "Verified draft",
+                "OSError",
+            )
+            assert await run_once(engine, unexpected) is None
+            with pytest.raises(ValueError):
+                await retry(engine, job_id)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.integration
+def test_an_attempt_that_lost_the_job_cannot_save_its_answer(database):
+    async def scenario():
+        engine = create_async_engine(database)
+        stale = []
+
+        async def interrupted(job):
+            stale.append(job)
+            raise asyncio.CancelledError
+
+        async def successor(job):
+            with pytest.raises(RuntimeError, match="no longer owns"):
+                await record_answer(engine, stale[0], "Stale answer")
+            await record_answer(engine, job, "Current answer")
+            return "Current answer"
+
+        try:
+            await enqueue(engine, "Prepare brief", datetime.now(UTC), "brief")
+            with pytest.raises(asyncio.CancelledError):
+                await run_once(engine, interrupted)
+            assert await run_once(engine, successor) == "completed"
+            assert (await list_jobs(engine))[0]["result"] == "Current answer"
+        finally:
             await engine.dispose()
 
     asyncio.run(scenario())

@@ -89,6 +89,11 @@ uv run alembic revision --autogenerate --rev-id 0003 -m 'describe the schema cha
 
 Database integration tests create a fresh database per test. Use a `/postgres`
 maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
+In a Claude Code cloud session, run `scripts/cloud_start.sh` before the first test or live
+run, unless its "Mote is ready" line is already in your context. It starts Docker and a test
+PostgreSQL, installs dependencies on Python 3.12, and prints the `TEST_DATABASE_URL` to export.
+The SessionStart hook in `.claude/settings.json` runs it for you in ordinary cloud sessions,
+but Claude projects' cloud threads don't run repository hooks. It does nothing on other machines.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
 Ordinary CI needs no model key and must not make paid model calls. The live check runs
 in a Claude Code cloud session in the Mote environment, which holds the key.
@@ -173,6 +178,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   and applied by `denied_argument`, which `invoke_tool` calls as that tool's
   validation: every argument must match a pattern over its whole length, and a
   provider with no pattern takes no argument.
+- `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
+  `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
+  a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.
 - `runtime.py`: Agents SDK, typed event tools, MCP connections, host commands, and
   Docker integration.
   The host connects each `mcp_stdio` server for the length of one job and exposes one
@@ -183,6 +191,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
+  With `on_answer` set, as `personal-agent work` does, the runner hands over the answer
+  before memory generation and `store.record_answer` completes the job; the worker holds
+  the workspace lock until memory and the snapshot are saved. Evaluations leave it unset
+  and wait for memory.
   Any tool with `approval = "always"`, built-in, MCP or host CLI, pauses the run
   before the call. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
