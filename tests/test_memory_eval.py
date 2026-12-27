@@ -162,7 +162,7 @@ def test_sandbox_cli_wires_workspace_modes_and_fresh_sessions(tmp_path, monkeypa
     actors = {}
 
     class FakeRunner:
-        def __init__(self, settings, engine, output_type, resumable):
+        def __init__(self, settings, engine, output_type, resumable, meter):
             self.path = settings.data_dir
             assert output_type is memory_cli.MemoryAnswer
             # The evaluation database has no queue tables, so no paused-run lookup.
@@ -181,7 +181,8 @@ def test_sandbox_cli_wires_workspace_modes_and_fresh_sessions(tmp_path, monkeypa
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unused/primary")
     monkeypatch.setenv("EVAL_DATABASE_URL", "postgresql+asyncpg://unused/evaluation")
     monkeypatch.setenv("OPENAI_MODEL", "fixture-model")
-    args = parser().parse_args(["--actor", "sandbox", "--output-dir", str(tmp_path)])
+    price = ["--model-price", "1", "0.1", "1", "2"]
+    args = parser().parse_args(["--actor", "sandbox", *price, "--output-dir", str(tmp_path)])
     assert asyncio.run(execute(args)) == 0
     assert len(set(sessions)) == 8
     assert len(set(paths[:4])) == 1 and len(set(paths[4:])) == 4
@@ -199,13 +200,14 @@ def test_slow_snapshot_inventory_yields_before_next_wake(tmp_path, monkeypatch):
 
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://unused/primary")
     monkeypatch.setenv("EVAL_DATABASE_URL", "postgresql+asyncpg://unused/evaluation")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-6-luna")
     args = parser().parse_args(
         ["--actor", "sandbox", "--memory", "persistent", "--output-dir", str(tmp_path)]
     )
     calls = []
 
     class FakeRunner:
-        def __init__(self, settings, engine, output_type, resumable):
+        def __init__(self, settings, engine, output_type, resumable, meter):
             self.report = settings.data_dir.parent / "report.json"
 
         async def __call__(self, job):

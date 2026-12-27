@@ -15,7 +15,8 @@ EXTENDS ApprovalFlow, Sequences, TLC, TraceData
 
 VARIABLES
     trace,  \* which trace this behaviour follows
-    at      \* the next step of it to match
+    at,     \* the next step of it to match
+    answered  \* the attempt that saved its answer early; 0 is none
 
 Step == Traces[trace][at]
 
@@ -26,6 +27,7 @@ TraceInit ==
     /\ Init
     /\ trace \in DOMAIN Traces
     /\ at = 1
+    /\ answered = 0
 
 (* The step's log line shows the state the transaction was about to commit. *)
 MatchesLoggedState ==
@@ -63,17 +65,24 @@ ToolCall ==
             /\ UNCHANGED vars \/ SdkInvokesThisCall
       [] Step.outcome = "other" -> UNCHANGED vars \/ SdkInvokesThisCall
 
+(* store.record_answer completes the job while its worker still updates     *)
+(* memory. When that attempt ends, run_once repeats the write or records an  *)
+(* error, and the job must stay as the answer left it.                       *)
+EndsAfterItsAnswer == answered = Step.attempt /\ UNCHANGED vars
+
 LoggedStep ==
     /\ \/ Step.step = "start" /\ WorkerStartsJob(Runner)
        \/ Step.step = "pause" /\ WorkerSavesPause(Runner)
-       \/ Step.step = "complete" /\ WorkerCompletes(Runner)
-       \/ Step.step = "fail" /\ RunRaises(Runner)
+       \/ Step.step = "answer" /\ WorkerCompletes(Runner)
+       \/ Step.step = "complete" /\ (WorkerCompletes(Runner) \/ EndsAfterItsAnswer)
+       \/ Step.step = "fail" /\ (RunRaises(Runner) \/ EndsAfterItsAnswer)
        \/ Step.step = "retry" /\ OperatorRetries
        \/ Step.step = "stop" /\ EvaluationStopsJob
        \/ Step.step = "decide" /\ OperatorDecides(Step.row, Step.approve)
        \/ Step.step = "call" /\ ToolCall
     /\ MatchesLoggedState
     /\ at' = at + 1
+    /\ answered' = IF Step.step = "answer" THEN Step.attempt ELSE answered
     /\ UNCHANGED trace
 
 (* Steps no log line records, taken only where the next line needs one:     *)
@@ -89,11 +98,11 @@ UnloggedStep ==
                    IN ModelCallsApprovalTool(Runner, Step.rows[i].call, Step.rows[i].args)
        \/ /\ Step.step \in {"start", "stop"}
           /\ \E w \in Workers : WorkerDies(w) \/ SessionLost(w) \/ OrphanedRunEnds(w)
-    /\ UNCHANGED <<trace, at>>
+    /\ UNCHANGED <<trace, at, answered>>
 
 TraceNext == at <= Len(Traces[trace]) /\ (LoggedStep \/ UnloggedStep)
 
-TraceSpec == TraceInit /\ [][TraceNext]_<<vars, trace, at>>
+TraceSpec == TraceInit /\ [][TraceNext]_<<vars, trace, at, answered>>
 
 \* Always true. check_traces.py reads how far each trace got from what this prints.
 Progress == PrintT(<<"AT", trace, at>>)

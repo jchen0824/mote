@@ -8,7 +8,7 @@ the `database` test fixture gives each test its own file. Every job in those fil
 becomes one trace, and TLC looks for a run of the model that takes the same steps and
 is in the logged database state after each.
 
-Every run also checks the EXAMPLES below: one allowed trace, and one per rule the model
+Every run also checks the EXAMPLES below: two allowed traces, and one per rule the model
 must enforce, broken at a known step. A checker that accepts a forbidden trace, or stops
 it at another step, fails.
 
@@ -60,7 +60,9 @@ MUST_LOG = (
     "call: refused without its approval",
     "call: tool needing no approval",
     "complete",
+    "answer",
     "fail",
+    "fail after the answer",
     "retry",
     "stop",
 )
@@ -92,6 +94,8 @@ def kinds(trace: Trace) -> list[str]:
         step = line["step"]
         if step == "start" and running:
             step = "start after a lost worker"
+        elif step == "fail" and "answer" in named:
+            step = "fail after the answer"
         elif step == "decide":
             step = "decide: approved" if line["approve"] else "decide: denied"
         elif step == "call":
@@ -334,6 +338,20 @@ def _replaced_worker_saves_its_result(lines: list[Line]) -> None:
     lines.insert(5, {**copy.deepcopy(lines[4]), "attempt": 3})
 
 
+def _answer_is_saved_before_the_run_ends(lines: list[Line]) -> None:
+    lines.insert(6, {**copy.deepcopy(lines[6]), "step": "answer"})
+
+
+def _failure_after_the_answer_reopens_the_job(lines: list[Line]) -> None:
+    _answer_is_saved_before_the_run_ends(lines)
+    lines[7].update(step="fail", status="failed")
+
+
+def _replaced_worker_saves_its_answer(lines: list[Line]) -> None:
+    _replaced_worker_saves_its_result(lines)
+    lines[7]["step"] = "answer"
+
+
 # What each forbidden trace shows, the edit that makes it from the allowed one, and the
 # index of the step the model must refuse.
 FORBIDDEN: dict[str, tuple[Callable[[list[Line]], None], int]] = {
@@ -349,12 +367,19 @@ FORBIDDEN: dict[str, tuple[Callable[[list[Line]], None], int]] = {
     "a worker takes a job that waits for the operator": (_worker_takes_a_waiting_job, 3),
     "an evaluation stops a job that waits for the operator": (_evaluation_stops_a_waiting_job, 3),
     "a replaced worker saves its result": (_replaced_worker_saves_its_result, 7),
+    "a replaced worker saves its answer early": (_replaced_worker_saves_its_answer, 7),
+    "a failure after the answer reopens the job": (_failure_after_the_answer_reopens_the_job, 7),
 }
 
 
 def examples() -> list[tuple[Trace, int | None]]:
-    """Each example with the step it must stop at; None for the allowed one."""
-    judged: list[tuple[Trace, int | None]] = [(Trace("the allowed example", _example()), None)]
+    """Each example with the step it must stop at; None for the allowed ones."""
+    answered = _example()
+    _answer_is_saved_before_the_run_ends(answered)
+    judged: list[tuple[Trace, int | None]] = [
+        (Trace("the allowed example", _example()), None),
+        (Trace("the allowed example, answered before memory", answered), None),
+    ]
     for name, (edit, stop) in FORBIDDEN.items():
         lines = _example()
         edit(lines)
@@ -406,7 +431,7 @@ def main() -> int:
         if stop != expected:
             print(f"EXAMPLE MISJUDGED: {trace.name}: stopped at {stop}, expected {expected}")
             return 2
-    print(f"The model allows the allowed example and stops all {len(FORBIDDEN)} forbidden ones:")
+    print(f"The model allows both allowed examples and stops all {len(FORBIDDEN)} forbidden ones:")
     for name in FORBIDDEN:
         print(f"  {name}")
     if not args.logs:

@@ -30,6 +30,48 @@ naming an AI model and no "Generated with" line in descriptions.
 Publishing, releases, deployment, and repository administration require the user's
 instruction; implementing a feature does not imply those actions.
 
+Changes to grants, approvals or tool calls follow the
+[security principles](docs/SECURITY.md).
+
+### Reviews and explainers
+
+- Call a pull request ready only when it meets the merge conditions below. Watch for
+  Codex's comments yourself; don't wait for the user to pass them on.
+- After the first review round, review only what changed since the last one.
+- Stop after three review rounds. Say what keeps coming back and suggest a different
+  approach.
+- Match the explainer to the change: none for a dependency bump, five lines for a small
+  pull request, and a full explain-diff page with a quiz for new behavior or design.
+
+### Merging your own pull request
+
+The maintainer gives standing approval to squash-merge a low-risk pull request, such as
+tests or docs, that you opened for a task they gave you, without asking again, when all
+of these hold on its current head:
+
+- The branch is up to date with `main`, and every CI job passed, `formal` included.
+- Codex reviewed that commit (comment `@codex review` after a push if it did not), and
+  every finding is fixed or answered with a reason.
+- The description shows the proof described below, and no review thread is open.
+
+Pin the merge to that head SHA, check that CI passes on `main`, then report what merged.
+Ask first when the change is not low-risk. That always includes grants, approvals or
+sandbox boundaries, the job queue, a migration, CI workflows or rulesets, a grader's pass
+criteria, and this section. To ask, send the explainer with the one decision you need, and
+wait for a yes. If the user says to wait or wants to review, that wins.
+
+Dependency updates that you or Dependabot opened have the same standing approval: merge one
+when it is ready, then report what merged. The
+[dependency-update skill](.agents/skills/dependency-update/SKILL.md) says when that is; a
+runtime update needs a passing live model check first.
+
+### Proof before "done"
+
+Say a change is done only after you ran it and saw the result. Name the command and its
+result, and link the passing CI run for the current head. For a CLI or behavior change,
+show the output of the command a user would run; for a bug fix, show the failing case now
+passing. A check you could not run is listed as unverified, not as passed.
+
 ## Commands
 
 ```sh
@@ -38,6 +80,7 @@ make check                      # lint, formatting, types, conventions, unit tes
 make check-integration          # real PostgreSQL, Docker, Java 11+; TEST_DATABASE_URL required
 make check-hud                  # optional HUD integration; no hosted credentials/model calls
 make check-formal               # TLA+ model of the approval flow (Java 11+), as CI runs it
+python3 scripts/live_check.py   # PAID live memory check; needs Docker and OPENAI_API_KEY
 make docs-architecture          # regenerate diagrams with test PostgreSQL
 make format                     # apply Ruff's fixes and formatting
 uv run python scripts/check_commits.py --message 'fix(memory): preserve user preferences'
@@ -46,8 +89,14 @@ uv run alembic revision --autogenerate --rev-id 0003 -m 'describe the schema cha
 
 Database integration tests create a fresh database per test. Use a `/postgres`
 maintenance URL on a test instance with `CREATEDB` access. See [contributing](CONTRIBUTING.md) for setup.
+In a Claude Code cloud session, run `scripts/cloud_start.sh` before the first test or live
+run, unless its "Mote is ready" line is already in your context. It starts Docker and a test
+PostgreSQL, installs dependencies on Python 3.12, and prints the `TEST_DATABASE_URL` to export.
+The SessionStart hook in `.claude/settings.json` runs it for you in ordinary cloud sessions,
+but Claude projects' cloud threads don't run repository hooks. It does nothing on other machines.
 Required gates reject skipped tests; a green run must not mean missing prerequisites.
-Ordinary CI needs no model key and must not make paid model calls.
+Ordinary CI needs no model key and must not make paid model calls. The live check runs
+in a Claude Code cloud session in the Mote environment, which holds the key.
 
 ## Database migrations
 
@@ -133,6 +182,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   and applied by `denied_argument`, which `invoke_tool` calls as that tool's
   validation: every argument must match a pattern over its whole length, and a
   provider with no pattern takes no argument.
+- `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
+  `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
+  a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.
 - `runtime.py`: Agents SDK, typed event tools, MCP connections, host commands, and
   Docker integration.
   The host connects each `mcp_stdio` server for the length of one job and exposes one
@@ -143,6 +195,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
+  With `on_answer` set, as `personal-agent work` does, the runner hands over the answer
+  before memory generation and `store.record_answer` completes the job; the worker holds
+  the workspace lock until memory and the snapshot are saved. Evaluations leave it unset
+  and wait for memory.
   Any tool with `approval = "always"`, built-in, MCP or host CLI, pauses the run
   before the call. `cli.py` wires the components.
 - `evaluation/`: deterministic world, graders, wake-policy driver, reference actor,
@@ -151,6 +207,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   Only public observations reach the model; private fixtures stay on the host.
   The memory experiment probes retention and revision without prior answers in
   observations; its reset arm removes all workspace state, not just SDK memory.
+  `trials.py` plans repeated wake-policy trials and summarizes their saved reports; it
+  stays free of SDK, HUD and runtime imports. `trials_cli.py` runs them; one
+  `--allow-live-wakes` total and one `--max-cost-usd` budget cover a whole paid run.
   The registry-tools scenario runs one job through the real worker and grants and is
   graded from the audit log and a stand-in MCP server's journal, never the actor's claims.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes

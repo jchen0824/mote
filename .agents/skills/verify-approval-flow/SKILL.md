@@ -76,6 +76,7 @@ missing from the code fails the trace instead of relaxing the model.
 | Logged step | Model action | Logged by |
 | --- | --- | --- |
 | `start`, `pause`, `complete`, `fail` | `WorkerStartsJob`, `WorkerSavesPause`, `WorkerCompletes`, `RunRaises` | `worker.run_once` |
+| `answer` | `WorkerCompletes`; that attempt's own `complete` or `fail` line must then leave the job as it is | `store.record_answer` |
 | `call` | `SdkInvokesTool` if the call got through, else no change | `control.invoke_tool` |
 | `decide` | `OperatorDecides` | `control.decide_approval` |
 | `retry` | `OperatorRetries` | `store.retry` |
@@ -84,7 +85,7 @@ missing from the code fails the trace instead of relaxing the model.
 - Exit 0: the model allows every logged step.
 - Exit 1: a run took a step the model forbids. The steps up to it are printed. Decide
   whether the code or the model is wrong as below.
-- Exit 2: the check cannot be trusted. Every run first judges one allowed example and one
+- Exit 2: the check cannot be trusted. Every run first judges two allowed examples and one
   forbidden example per rule (`FORBIDDEN`), each of which must stop at its known step.
   It also requires every kind of step in `MUST_LOG` to appear in the logs, so running a
   few tests by hand ends here too.
@@ -97,6 +98,10 @@ What a trace does not show:
   arguments are the same.
 - A crash or a lost session writes no line. A second `start` is read as one of them; the
   lock itself is not logged. A replaced worker that still saves a result is caught.
+- `store.record_answer` works on a pooled connection, so a run that lost its session can
+  still save its answer while no other worker has started the job. The model only lets a
+  worker with its session finish a job, so a test that logs this fails the check until
+  the model has that step.
 - A decision or retry that raises changes nothing and is not logged.
 - For a tool that needs no approval, only the job's status is checked. Grants, goal
   state, deduplication, argument allow lists and what a tool did are not in the model.
@@ -128,7 +133,7 @@ say why in its comment. Never weaken a property to make a run pass.
 | `ModelCallsApprovalTool` | the model's tool call; `runtime.build_tools` sets `needs_approval=True` for `approval = "always"`; `models.Paused` refuses a call id twice in one pause (a failed run, `RunRaises`) |
 | `SdkInvokesTool`, `ToolAllowed` | the tool takes `approved[context.tool_call_id]` once (`take_approval`) and calls `control.invoke_tool(..., approval_id=...)` → `_decide` / `_decide_plain` → `_approved` and the `status != "running"` check, on a pooled connection |
 | `WorkerSavesPause` | `worker._pause`: a new `pause_id` on the saved run and new rows with new UUIDs (`PauseKeysByCallId` FALSE); the old code upserted on `(job_id, call_id)` |
-| `WorkerCompletes`, `RunRaises` | the end of `worker.run_once` |
+| `WorkerCompletes`, `RunRaises` | `store.record_answer`, and the end of `worker.run_once`, which repeats that write or keeps an answered job `completed` when saving its workspace fails |
 | `WorkerDies`, `SessionLost`, `OrphanedRunEnds` | a crashed worker, and AGENTS.md's "a database disconnect can release ownership before execution stops" |
 | `OperatorRetries` | `store.retry` |
 | `EvaluationStopsJob` | `stop` in `evaluation/tools_cli.py`, after its timeout cancelled the worker |
@@ -195,11 +200,11 @@ pass, and `--ci` requires that.
 Coverage: `src/personal_agent/control.py` (`decide_approval`, `invoke_tool`, `_decide`,
 `_decide_plain`, `_approved`), `src/personal_agent/worker.py` (`run_once`, `_pause`),
 `src/personal_agent/runtime.py` (`build_tools`, the tools' approval ids, paused-run
-resume), `src/personal_agent/store.py` (`paused_run`, `retry`, `log_step`),
+resume), `src/personal_agent/store.py` (`paused_run`, `record_answer`, `retry`, `log_step`),
 `src/personal_agent/models.py` (`Paused`),
 `src/personal_agent/evaluation/tools_cli.py` (`stop`).
 
-Sync commit: `409caf5`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
+Sync commit: `782d117`, also `SYNC_COMMIT` in `check.py`. `check.py` lists covered
 files that changed since then. Move the sync commit forward, in both places, only after
 you have read the changed code against the tables above and the spec still describes it.
 

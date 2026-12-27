@@ -104,6 +104,7 @@ def check(root: Path) -> list[str]:
         "evaluation/grading",
         "evaluation/episode",
         "evaluation/reference",
+        "evaluation/trials",
         "evaluation/memory",
         "evaluation/tools_scenario",
         "evaluation/tools_reference",
