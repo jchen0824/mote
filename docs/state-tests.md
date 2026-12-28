@@ -16,6 +16,10 @@ treat that as a bug found. To search longer:
 TEST_DATABASE_URL=... MOTE_STATE_EXAMPLES=500 uv run pytest tests/test_job_states.py
 ```
 
+`make check-integration` then replays every job of these runs on the approval flow's TLA+
+model, like the jobs of any other test
+([check_traces.py](../formal/approval-flow/check_traces.py)).
+
 ## Rules checked after every step
 
 | Rule | What it means |

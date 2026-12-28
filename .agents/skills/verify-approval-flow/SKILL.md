@@ -102,7 +102,8 @@ lasts for the call's transaction.
 
 What a trace does not show:
 
-- Only orderings the integration tests produce are checked, one job at a time.
+- Only orderings the integration tests produce are checked, one job at a time. They
+  include the random orders in `tests/test_job_states.py`, which differ from run to run.
 - A tool call records the approval id it was handed, not the provider's call id, so a
   resume that hands one approved call another approved call's id passes when the tool and
   arguments are the same.
@@ -112,9 +113,9 @@ What a trace does not show:
   lock itself is not recorded. A replaced worker that still saves its result is caught.
   One that saves its answer early is not, because `store.record_answer` uses a pooled
   session. `test_an_attempt_that_lost_the_job_cannot_save_its_answer` covers that.
-- For the same reason, a run that lost its session can still save its answer while no other worker has started the job. The model only lets a
-  worker with its session finish a job, so a test that does this fails the check until
-  the model has that step.
+- For the same reason, a run that lost its session can still save its answer while no
+  other worker has started the job. The model has no such step, and because the lost
+  session leaves no line, the trace reads as if the worker had kept it.
 - A decision or retry that raises changes nothing and is not recorded.
 - For a tool that needs no approval, only the job's status is checked. Grants, goal
   state, deduplication, argument allow lists and what a tool did are not in the model.
