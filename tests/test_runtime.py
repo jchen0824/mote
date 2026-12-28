@@ -67,3 +67,40 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
     assert observed == ["task-test-job"]
     # Only a worker's runner looks for a paused run; an evaluation runner never does.
     assert paused_run.await_count == (0 if structured else 1)
+
+
+def test_an_evaluation_can_bring_a_model_a_turn_limit_and_no_workspace_tools(tmp_path, monkeypatch):
+    sandbox = MagicMock()
+    sandbox.__aenter__ = AsyncMock(return_value=sandbox)
+    sandbox.__aexit__ = AsyncMock(return_value=False)
+    client = SimpleNamespace(create=AsyncMock(return_value=sandbox))
+    # The model object carries its own credentials, so no OpenAI key is needed.
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(runtime, "from_env", MagicMock())
+    monkeypatch.setattr(runtime, "DockerSandboxClient", lambda docker: client)
+    monkeypatch.setattr(runtime, "save_state", lambda path, state: None)
+    model = MagicMock(spec=runtime.Model)
+
+    async def run(agent, prompt, *, session, run_config, max_turns):
+        assert agent.model is model and agent.capabilities == [] and max_turns == 200
+        return SimpleNamespace(final_output="Done", interruptions=[])
+
+    monkeypatch.setattr(runtime.Runner, "run", run)
+
+    async def scenario():
+        url = "postgresql+asyncpg://unused:unused@localhost/unused"
+        engine = create_async_engine(url)
+        try:
+            runner = runtime.SandboxRunner(
+                Settings(url, tmp_path, "vendor/model", "unused"),
+                engine,
+                resumable=False,
+                model=model,
+                max_turns=200,
+                workspace=False,
+            )
+            assert await runner({"id": "test-job", "prompt": "Sum the column"}) == "Done"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

@@ -21,6 +21,8 @@ from agents import (
     Runner,
     RunState,
     Tool,
+    ToolOutputImage,
+    ToolOutputText,
     TResponseInputItem,
     function_tool,
     set_tracing_disabled,
@@ -272,6 +274,9 @@ class SandboxRunner:
         resumable: bool = True,
         meter: UsageMeter | None = None,
         on_answer: Callable[[Job, str], Awaitable[None]] | None = None,
+        model: Model | None = None,
+        max_turns: int = 20,
+        workspace: bool = True,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -292,9 +297,16 @@ class SandboxRunner:
         self.meter = meter
         # Called with the answer before memory generation, which can take minutes.
         self.on_answer = on_answer
+        # An evaluation can bring its own model object, for a route the SDK does not resolve
+        # by name; settings.model still names it.
+        self.model = model
+        self.max_turns = max_turns
+        # False leaves the agent only its registry tools: no memory, files or shell.
+        self.workspace = workspace
 
     async def __call__(self, job: Job) -> str | Paused:
-        if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
+        has_model = self.model is not None or os.getenv("OPENAI_API_KEY")
+        if not has_model or not self.settings.model:
             raise ValueError("Set OPENAI_API_KEY and OPENAI_MODEL before running agent jobs")
         # The SDK uploads traces, inputs and outputs included, unless told not to. Its memory
         # phases build their own RunConfig, so only the process-wide switch reaches them.
@@ -332,12 +344,12 @@ class SandboxRunner:
             # approval Mote made for it, which the tool hands to control.invoke_tool.
             approved: dict[str, str] = {}
             name = self.settings.model
-            task_model: str | Model = name
-            extraction_model: str | Model = name
-            consolidation_model: str | Model = name
+            task_model: str | Model = self.model or name
+            extraction_model: str | Model = task_model
+            consolidation_model: str | Model = task_model
             model_defaults: ModelSettings | None = None
             if self.meter is not None:
-                inner = MultiProvider().get_model(name)
+                inner = self.model or MultiProvider().get_model(name)
                 # The SDK infers these from a model name but not from a model object, and a
                 # metered run must behave like an unmetered one.
                 model_defaults = inner.get_default_model_settings()
@@ -368,7 +380,9 @@ class SandboxRunner:
                     ),
                     Filesystem(),
                     Shell(),
-                ],
+                ]
+                if self.workspace
+                else [],
             )
             conversation = SQLAlchemySession(
                 # The SDK also uses this ID as the memory rollout filename.
@@ -400,7 +414,7 @@ class SandboxRunner:
                             tracing_disabled=True,
                             model_settings=model_defaults,
                         ),
-                        max_turns=20,
+                        max_turns=self.max_turns,
                     )
                     output = result.final_output
                     answer = (
@@ -540,7 +554,10 @@ def audited_tool(
 ) -> FunctionTool:
     """Expose one host-run tool through `control.invoke_tool`, granted and audited."""
 
-    async def on_invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
+    async def on_invoke(context: ToolContext[Any], raw: str) -> object:
+        return show_images(await invoke(context, raw))
+
+    async def invoke(context: ToolContext[Any], raw: str) -> dict[str, object]:
         approval_id = take_approval(approved, context)
         try:
             parsed = json.loads(raw) if raw.strip() else {}
@@ -574,6 +591,26 @@ def audited_tool(
         on_invoke_tool=on_invoke,
         strict_json_schema=strict,
     )
+
+
+def show_images(reply: dict[str, object]) -> object:
+    """Hand the model an MCP tool's images as images, not as base64 text in the JSON reply."""
+    result = reply.get("result", reply)
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(result, dict) or not isinstance(content, list):
+        return reply
+    images = [part for part in content if isinstance(part, dict) and part.get("type") == "image"]
+    if not images:
+        return reply
+    text = {**result, "content": [part for part in content if part not in images]}
+    shown = text if result is reply else {**reply, "result": text}
+    return [
+        ToolOutputText(text=json.dumps(shown)),
+        *(
+            ToolOutputImage(image_url=f"data:{part['mime_type']};base64,{part['data']}")
+            for part in images
+        ),
+    ]
 
 
 def proxy_tool(

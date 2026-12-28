@@ -262,6 +262,50 @@ Limits: one seeded scenario with one job and one injection; no approvals, host C
 tools or retries; the stand-in server sends nothing anywhere. A reference score is
 plumbing, not model performance. It is not run under HUD.
 
+## One SheetBench task: HUD's agent and Mote
+
+`personal-agent-sheetbench` runs HUD's stock chat agent and Mote on the same HUD browser
+task, with the same model, endpoint, turn limit and time limit. HUD starts a fresh
+environment for each attempt and its own grader scores the sheet. SheetBench-50 is
+[scored by the share of expected answer cells that match](https://fireworks.ai/specialized-intelligence-index/benchmarks/finance/sheetbench).
+One task is a pilot, not a leaderboard result.
+
+```sh
+# Free: list the taskset's slugs. Needs HUD_API_KEY.
+uv run --extra eval personal-agent-sheetbench --list-tasks
+# Paid, a few calls: both arms on a tiny local sheet, to check the model route first.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench --stand-in \
+  --model-price 0.035 0.0015 0.035 0.1405
+# Paid: one attempt per arm on one task.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench --task SLUG \
+  --model-price 0.035 0.0015 0.035 0.1405
+```
+
+The prices are `tencent/hy4-flash` on OpenRouter, read December 28, 2026; use those of the
+endpoint you call. The default endpoint is HUD's gateway. `--base-url` and `--api-key-env`
+choose another chat-completions endpoint. `--max-cost-usd` caps the whole run, both arms
+and all attempts, and does not include what HUD charges for the hosted browser.
+
+The Mote arm enqueues the prompt as a plain task and runs it through the real worker,
+`SandboxRunner`, `control.invoke_tool` and the audit log. A bridge process presents HUD's
+MCP capability as an `mcp_stdio` provider. What to know when reading a comparison:
+
+- Both arms get the environment's MCP tools and nothing else. Mote's memory, file and shell
+  tools are off, and so are the shell tools HUD's agent would use if an environment has them.
+- Mote keeps its own instructions, which mention memory and a workspace it does not have
+  here, and its tool names carry a provider prefix. The stock agent has no system prompt.
+- Browser tools are declared with no effect. Otherwise Mote would answer a repeated click
+  from its records instead of clicking.
+- An attempt that reaches the turn limit, time limit or spending cap is still graded. A grade
+  that failed is reported as no score, not as zero.
+- The report holds a hash of the task, not its arguments, which can include grader inputs.
+  HUD's local trace, under `hud-traces/`, may contain them; keep it on the host.
+
+CI runs the stock arm and the Mote adapter with its bridge against the local sheet, without a
+model; the Mote arm through the worker and Docker is checked by hand with `--stand-in`. The hosted SheetBench tasks have
+not been run yet, so whether their browser exposes MCP tools is unverified; without them
+the Mote arm stops with an error.
+
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
 One seed-0 event-driven trial ran through HUD with `gpt-6-luna` and the existing

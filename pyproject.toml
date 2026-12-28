@@ -16,6 +16,7 @@ personal-agent-eval = "personal_agent.evaluation.cli:main"
 personal-agent-trials = "personal_agent.evaluation.trials_cli:main"
 personal-agent-memory-eval = "personal_agent.evaluation.memory_cli:main"
 personal-agent-tools-eval = "personal_agent.evaluation.tools_cli:main"
+personal-agent-sheetbench = "personal_agent.evaluation.sheetbench_cli:main"
 
 [project.optional-dependencies]
 eval = [
@@ -54,7 +55,7 @@ warn_redundant_casts = true
 no_implicit_optional = true
 
 [[tool.mypy.overrides]]
-module = ["hud", "hud.*"]
+module = ["fastmcp", "fastmcp.*", "hud", "hud.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

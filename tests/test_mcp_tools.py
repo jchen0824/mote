@@ -254,6 +254,25 @@ def test_mcp_proxy_tools_are_granted_audited_and_deduplicated(
     assert "env" not in DockerSandboxClientOptions.model_fields
 
 
+def test_tool_images_reach_the_model_as_images_not_text():
+    text = {"type": "text", "text": "clicked"}
+    image = {"type": "image", "data": "QUJD", "mime_type": "image/png"}
+    plain = {"content": [text], "is_error": False}
+    assert runtime.show_images(plain) is plain
+    denied = {"outcome": "denied_permission", "effect_id": None}
+    assert runtime.show_images(denied) is denied
+    for reply, wrap in (
+        ({"content": [text, image]}, lambda result: result),
+        (
+            {"outcome": "accepted", "effect_id": "e", "result": {"content": [text, image]}},
+            lambda result: {"outcome": "accepted", "effect_id": "e", "result": result},
+        ),
+    ):
+        said, seen = runtime.show_images(reply)
+        assert json.loads(said.text) == wrap({"content": [text]})
+        assert seen.image_url == "data:image/png;base64,QUJD"
+
+
 @pytest.mark.integration
 def test_the_runner_connects_the_servers_for_one_job_and_closes_them(
     database, tmp_path, monkeypatch
