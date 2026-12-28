@@ -1,10 +1,9 @@
 import asyncio
-import json
 import os
 from uuid import uuid4
 
+import job_trace
 import pytest
-from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -49,13 +48,13 @@ def database(request, monkeypatch):
     name = f"mote_test_{uuid4().hex}"
     test_url = admin_url.set(database=name)
 
-    # Each test's job state changes, for formal/approval-flow/check_traces.py. Set in the
-    # environment so a worker the test starts as a separate process logs them too.
+    # What each test's jobs did, for formal/approval-flow/check_traces.py.
+    traced = request.node.get_closest_marker("untraced") is None
     test = f"{request.path.stem}.{request.node.name}".replace("/", "_")
     log = request.config.rootpath / "test-results" / "step-logs" / f"{test}.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.unlink(missing_ok=True)
-    monkeypatch.setenv("MOTE_STEP_LOG", str(log))
+    job_trace.note_approvals(monkeypatch)
 
     async def database_ddl(statement):
         engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
@@ -65,26 +64,19 @@ def database(request, monkeypatch):
         finally:
             await engine.dispose()
 
-    async def keep_committed_steps():
-        """Drop the steps whose transaction never committed, such as a worker that died there."""
-        engine = create_async_engine(admin_url)
-        status = text("SELECT pg_xact_status(CAST(CAST(:id AS text) AS xid8))")
-        try:
-            async with engine.connect() as connection:
-                kept = [
-                    line
-                    for line in log.read_text().splitlines(keepends=True)
-                    if await connection.scalar(status, {"id": json.loads(line)["transaction"]})
-                    == "committed"
-                ]
-        finally:
-            await engine.dispose()
-        log.write_text("".join(kept))
-
     async def initialize():
         engine = create_async_engine(test_url)
         try:
             await schema.migrate(engine)
+            if traced:
+                await job_trace.install(engine)
+        finally:
+            await engine.dispose()
+
+    async def save_trace():
+        engine = create_async_engine(test_url)
+        try:
+            log.write_text(await job_trace.recorded(engine))
         finally:
             await engine.dispose()
 
@@ -92,7 +84,7 @@ def database(request, monkeypatch):
     try:
         asyncio.run(initialize())
         yield test_url.render_as_string(hide_password=False)
+        if traced:
+            asyncio.run(save_trace())
     finally:
-        if log.exists():
-            asyncio.run(keep_committed_steps())
         asyncio.run(database_ddl(f'DROP DATABASE "{name}"'))

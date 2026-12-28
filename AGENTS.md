@@ -154,10 +154,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   `personal-agent init`, never `create_all`. Changing a table means adding a revision
   under `src/personal_agent/migrations/versions`; a shipped revision is not edited.
 - `store.py`: PostgreSQL persistence; `worker.py`: scheduling and runner invocation.
-  Code that commits a change to a job's status, saved run or approvals calls
-  `store.log_step` last in that transaction; `make check-integration` checks the logged
-  steps against `formal/approval-flow/ApprovalFlow.tla`. The log is off unless
-  `MOTE_STEP_LOG` names a file.
+  Neither knows about the trace check: in test databases, the PostgreSQL triggers in
+  `tests/job_trace.py` record every change to a job's status, saved run and approvals,
+  and `make check-integration` checks those steps against
+  `formal/approval-flow/ApprovalFlow.tla`.
   These modules and `models.py` cannot import the CLI, runtime, model SDKs, Docker,
   or HUD. The AST convention check enforces direct import boundaries; it is not
   a security mechanism or a complete transitive dependency analysis.

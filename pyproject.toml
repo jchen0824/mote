@@ -62,5 +62,6 @@ testpaths = ["tests"]
 addopts = "--strict-markers --strict-config"
 markers = [
     "integration: requires disposable PostgreSQL or Docker",
+    "untraced: replaces the schema, so formal/approval-flow does not check its jobs",
     "hud: requires the optional eval dependency; no hosted credentials",
 ]

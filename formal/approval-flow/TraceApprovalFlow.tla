@@ -2,10 +2,10 @@
 (***************************************************************************)
 (* Checks real runs of Mote against ApprovalFlow.                          *)
 (*                                                                         *)
-(* check_traces.py turns the steps store.log_step wrote into the constant  *)
-(* Traces (module TraceData): one sequence of steps per job. A trace       *)
-(* passes if some behaviour of ApprovalFlow takes the same steps and is in *)
-(* the logged database state after each one.                               *)
+(* check_traces.py names the changes that tests/job_trace.py recorded and  *)
+(* writes them as the constant Traces (module TraceData): one sequence of  *)
+(* steps per job. A trace passes if some behaviour of ApprovalFlow takes   *)
+(* the same steps and is in the recorded database state after each one.    *)
 (*                                                                         *)
 (* The constants here are the intended design, not what check.py reads     *)
 (* from the source: every Guard* TRUE and every Pause* FALSE. A check that *)
@@ -29,7 +29,7 @@ TraceInit ==
     /\ at = 1
     /\ answered = 0
 
-(* The step's log line shows the state the transaction was about to commit. *)
+(* The step's line shows the state its transaction committed. *)
 MatchesLoggedState ==
     /\ status' = Step.status
     /\ saved' = Step.saved
@@ -85,7 +85,7 @@ LoggedStep ==
     /\ answered' = IF Step.step = "answer" THEN Step.attempt ELSE answered
     /\ UNCHANGED trace
 
-(* Steps no log line records, taken only where the next line needs one:     *)
+(* Steps that leave no line, taken only where the next line needs one:     *)
 (* - before a pause, the model asked for each call the pause saved;          *)
 (* - before a start, an earlier worker had died or lost its session, since   *)
 (*   the lock lets only one worker hold the workspace;                       *)

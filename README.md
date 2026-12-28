@@ -302,7 +302,7 @@ make check
 make check-hud
 make check-formal   # TLA+ model of the approval flow; needs Java 11+
 # Real PostgreSQL and Docker, against an isolated test instance. It then checks the
-# steps those runs logged against the TLA+ model, so it needs Java 11+ too:
+# steps those runs took against the TLA+ model, so it needs Java 11+ too:
 TEST_DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@localhost:PORT/postgres make check-integration
 ```
 

@@ -626,9 +626,6 @@ def shortest(world: World, steps: list[tuple[str, dict]], error: Exception) -> l
 @pytest.fixture
 def world(database, monkeypatch, tmp_path, caplog):
     install(monkeypatch)
-    # A step log is written just before the commit, and these workers can die in between,
-    # so it could name a change that never happened.
-    monkeypatch.delenv("MOTE_STEP_LOG", raising=False)
     # Dropping a dead worker's sessions makes both log errors that hide the real failure.
     for noisy in ("sqlalchemy.pool", "asyncio"):
         caplog.set_level(logging.CRITICAL, logger=noisy)

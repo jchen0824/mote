@@ -38,7 +38,7 @@ TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 TLA_CACHE = Path.home() / ".cache" / "mote-formal" / f"tla2tools-{TLA_VERSION}.jar"
 
 # The commit at which ApprovalFlow.tla was last confirmed to describe these files.
-SYNC_COMMIT = "782d117"
+SYNC_COMMIT = "3b8e7d7"
 COVERED_FILES = (
     "src/personal_agent/control.py",
     "src/personal_agent/worker.py",
@@ -214,6 +214,8 @@ def tlc(jar: Path, work: Path, module: str) -> str:
         [
             "java",
             "-XX:+UseParallelGC",
+            # TLC unpacks its standard modules here; runs side by side must not share it.
+            f"-Djava.io.tmpdir={work}",
             "-cp",
             str(jar),
             "tlc2.TLC",
