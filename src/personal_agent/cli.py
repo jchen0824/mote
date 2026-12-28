@@ -66,9 +66,17 @@ def parser() -> argparse.ArgumentParser:
         "add", help="Save a connector from a TOML file; it stays off until enabled"
     ).add_argument("file", type=Path)
     connector.add_parser("list", help="Show every connector and its settings")
+    enable = connector.add_parser(
+        "enable", help="Check a connector, then offer its tools from the next job on"
+    )
+    enable.add_argument("name")
+    enable.add_argument(
+        "--accept",
+        metavar="CHANGE_ID",
+        help="Accept the changed tool definitions that `connector check` showed with this id",
+    )
     for action, purpose in (
         ("check", "Start the server once and compare its tools with the settings"),
-        ("enable", "Check a connector, then offer its tools from the next job on"),
         ("disable", "Stop offering a connector's tools from the next job on"),
         ("remove", "Delete a connector and every grant for its tools"),
     ):
@@ -102,18 +110,24 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     if args.action == "list":
         return await connectors.listing(engine)
     if args.action == "disable":
-        await connectors.set_enabled(engine, args.name, False)
+        await connectors.disable(engine, args.name)
         return {"connector": args.name, "enabled": False}
     if args.action == "remove":
         revoked = await connectors.remove(engine, args.name)
         return {"connector": args.name, "removed": True, "grants_revoked": revoked}
-    report = await check_connector(await connectors.registry_of(engine, args.name))
+    report, definitions = await check_connector(await connectors.registry_of(engine, args.name))
     if args.action == "enable":
         if report["missing"]:
             raise ToolConfigError(
                 f"connector {args.name!r}: the server does not offer {report['missing']}"
             )
-        await connectors.set_enabled(engine, args.name, True)
+        if report["changed"] and args.accept != report["change_id"]:
+            raise ToolConfigError(
+                f"connector {args.name!r}: the server changed how it defines its tools. Review "
+                f"`changed` in `connector check {args.name}`, then pass its change_id to "
+                f"`connector enable {args.name} --accept`"
+            )
+        await connectors.enable(engine, args.name, definitions)
         report["enabled"] = True
     return report
 
