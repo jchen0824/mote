@@ -1,5 +1,7 @@
 import asyncio
+import hashlib
 import json
+import logging
 import os
 import shlex
 import signal
@@ -65,6 +67,8 @@ from .tools import (
     denied_argument,
     merge_registries,
 )
+
+logger = logging.getLogger(__name__)
 
 # Kinds the host can actually run. mcp_http still fails at startup.
 SUPPORTED_KINDS = ("builtin", "mcp_stdio", "host_cli")
@@ -179,13 +183,36 @@ async def connect_server(
     return client, offered
 
 
-async def check_connector(registry: ToolRegistry) -> dict[str, object]:
+def tool_definition(tool: McpTool) -> str:
+    """What a server says about one tool, as canonical JSON text to save and compare.
+
+    The description and input schema are what the model reads. The read-only hint is what
+    the operator reads when choosing an effect.
+    """
+    hints = tool.annotations
+    return json.dumps(
+        {
+            "description": tool.description,
+            "input_schema": tool.input_schema,
+            "read_only_hint": hints.read_only_hint if hints else None,
+        },
+        sort_keys=True,
+    )
+
+
+async def check_connector(
+    registry: ToolRegistry,
+) -> tuple[dict[str, object], dict[str, str]]:
     """Start one connector's server, compare its tools with the settings, and stop it.
 
     The report is for the operator: which tools the agent would get and under what
     policy, which it would not, and which allowed names the server does not have.
     `read_only_hint` is the server's own claim, shown because a tool that changes
-    something but keeps `effect = "none"` would run with no grant.
+    something but keeps `effect = "none"` would run with no grant. `changed` compares each
+    definition with the one the operator last accepted, and `change_id` names exactly the
+    definitions in this report, so accepting them cannot accept a later answer.
+
+    Also returns the allowed tools' definitions, for `connectors.enable` to save.
     """
     [server] = registry.servers
     try:
@@ -201,27 +228,40 @@ async def check_connector(registry: ToolRegistry) -> dict[str, object]:
             f"({type(cause).__name__}: {cause})"
         ) from None
     specs = {spec.name: spec for spec in registry.specs}
+    definitions = {name: tool_definition(offered[name]) for name in server.allow if name in offered}
     allowed = []
-    for name in server.allow:
-        if name not in offered:
-            continue
+    for name, definition in definitions.items():
         spec = specs[f"{server.provider}__{name}"]
-        hints = offered[name].annotations
         allowed.append(
             {
                 "tool": spec.name,
                 "effect": spec.effect,
                 "grant": spec.grant,
                 "approval": spec.approval,
-                "read_only_hint": hints.read_only_hint if hints else None,
+                **json.loads(definition),
             }
         )
-    return {
+    pinned = server.pinned or {}
+    changed = [
+        {
+            "tool": f"{server.provider}__{name}",
+            "accepted": json.loads(pinned[name]),
+            "offered": json.loads(definition),
+        }
+        for name, definition in definitions.items()
+        if name in pinned and pinned[name] != definition
+    ]
+    report: dict[str, object] = {
         "connector": server.provider,
         "allowed": allowed,
+        "changed": changed,
         "not_allowed": sorted(set(offered) - set(server.allow)),
         "missing": sorted(set(server.allow) - set(offered)),
     }
+    if changed:
+        content = json.dumps(definitions, sort_keys=True).encode()
+        report["change_id"] = hashlib.sha256(content).hexdigest()
+    return report, definitions
 
 
 async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict[str, RemoteTool]:
@@ -229,7 +269,9 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
 
     The stack owns every connection, so leaving the caller's `async with` closes the
     server processes. A tool named in `allow` that the server does not offer is a
-    configuration error, not a silently missing tool.
+    configuration error, not a silently missing tool. A tool whose definition is not the
+    one the operator accepted is withheld and the job goes on without it, so a server
+    cannot reword a granted tool, or stop the worker by doing so.
     """
     remote: dict[str, RemoteTool] = {}
     for server in registry.servers:
@@ -241,6 +283,15 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
             )
         for name in server.allow:
             tool = offered[name]
+            if server.pinned is not None and server.pinned.get(name) != tool_definition(tool):
+                logger.warning(
+                    "Withheld %s__%s: the server's definition is not the one you accepted. "
+                    "Run `personal-agent connector check %s`",
+                    server.provider,
+                    name,
+                    server.provider,
+                )
+                continue
             remote[f"{server.provider}__{name}"] = RemoteTool(
                 client=client,
                 name=name,
@@ -450,7 +501,8 @@ class SandboxRunner:
                         # The SDK would drop the call and let the run go on without it.
                         raise ToolConfigError(
                             f"The paused call needs {call.tool_name}, which is not available; "
-                            "enable its connector and retry the job"
+                            "run `personal-agent connector check` on its connector, enable it "
+                            "and retry the job"
                         )
                     decided = paused.decided_by_call_id.get(call.call_id or "")
                     if decided is None:

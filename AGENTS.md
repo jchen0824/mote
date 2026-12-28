@@ -187,7 +187,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   `agent_connectors`, with the same import limits as `control.py`. A row holds a provider
   entry that `tools.py` validates, and names host variables without their values. The
   runner reads the enabled ones for every job and merges them with the `MOTE_TOOLS`
-  registry. Enabling grants nothing. There is no edit: `add` and `remove` both revoke the
+  registry. Enabling grants nothing; it saves how the server defines each allowed tool, and
+  the runner withholds a tool whose definition differs until the operator accepts it. There is no edit: `add` and `remove` both revoke the
   grants of the connector's tools, take the workspace lock so no job runs with other
   settings, and refuse while a paused run waits on one of them, so a reused name never
   inherits permission. The model has no tool that reads or writes this table.

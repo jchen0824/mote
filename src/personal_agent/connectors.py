@@ -3,10 +3,15 @@
 A connector is a `[[provider]]` entry kept in the database instead of in the MOTE_TOOLS
 file, so it can change without a worker restart. It holds settings and the names of host
 variables, never their values, and it grants nothing: its tools go through the same
-grants, approvals and audit as any other. Only the operator's CLI writes this table.
+grants, approvals and audit as any other. Enabling one also saves how its server
+defines each allowed tool, because a grant names a tool and not what the server says it
+does; the runner withholds a tool whose definition no longer matches. Only the operator's
+CLI writes this table.
 """
 
+import json
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import (
@@ -39,38 +44,62 @@ connectors = Table(
     Column("config", JSONB, nullable=False),
     Column("enabled", Boolean, nullable=False),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    # Tool name on the server -> its definition as JSON text, saved by `enable`. NULL
+    # until then. Text, so PostgreSQL cannot normalize a number and make it look changed.
+    Column("definitions", JSONB),
 )
 
 
-def _resolved(name: str, config: Mapping[str, Any]) -> ToolRegistry:
-    return connector_registry(config, f"connector {name!r}")
+def _resolved(
+    name: str, config: Mapping[str, Any], definitions: Mapping[str, str] | None = None
+) -> ToolRegistry:
+    registry = connector_registry(config, f"connector {name!r}")
+    # With nothing saved, every tool is withheld until the operator enables the connector.
+    pinned = definitions or {}
+    servers = tuple(replace(server, pinned=pinned) for server in registry.servers)
+    return replace(registry, servers=servers)
 
 
 async def load(engine: AsyncEngine, enabled: bool | None = True) -> ToolRegistry:
     """Resolve the enabled connectors, or all of them when `enabled` is None."""
-    query = select(connectors.c.name, connectors.c.config).order_by(connectors.c.name)
+    query = select(connectors.c.name, connectors.c.config, connectors.c.definitions).order_by(
+        connectors.c.name
+    )
     if enabled is not None:
         query = query.where(connectors.c.enabled == enabled)
     async with engine.connect() as connection:
         rows = (await connection.execute(query)).all()
-    return merge_registries(_resolved(name, config) for name, config in rows)
+    return merge_registries(_resolved(*row) for row in rows)
 
 
 async def registry_of(engine: AsyncEngine, name: str) -> ToolRegistry:
     """Resolve one connector, enabled or not."""
     async with engine.connect() as connection:
-        config = await connection.scalar(
-            select(connectors.c.config).where(connectors.c.name == name)
-        )
-    if config is None:
+        row = (
+            await connection.execute(
+                select(connectors.c.config, connectors.c.definitions).where(
+                    connectors.c.name == name
+                )
+            )
+        ).one_or_none()
+    if row is None:
         raise ValueError(f"Unknown connector {name!r}")
-    return _resolved(name, config)
+    return _resolved(name, *row)
 
 
 async def listing(engine: AsyncEngine) -> list[dict[str, object]]:
     async with engine.connect() as connection:
         rows = await connection.execute(select(connectors).order_by(connectors.c.name))
-        return [dict(row) for row in rows.mappings()]
+        return [
+            {
+                **row,
+                "definitions": {
+                    tool: json.loads(definition)
+                    for tool, definition in (row["definitions"] or {}).items()
+                },
+            }
+            for row in rows.mappings()
+        ]
 
 
 async def _clear_permissions(connection: AsyncConnection, name: str, tools: list[str]) -> int:
@@ -131,21 +160,30 @@ async def add(
     }
 
 
-async def set_enabled(engine: AsyncEngine, name: str, enabled: bool) -> None:
-    """Turn a connector on or off for the jobs that start after this."""
+async def _set(engine: AsyncEngine, name: str, **values: object) -> None:
     async with engine.begin() as connection:
         changed = await connection.execute(
-            update(connectors).where(connectors.c.name == name).values(enabled=enabled)
+            update(connectors).where(connectors.c.name == name).values(**values)
         )
         if changed.rowcount != 1:
             raise ValueError(f"Unknown connector {name!r}")
+
+
+async def enable(engine: AsyncEngine, name: str, definitions: Mapping[str, str]) -> None:
+    """Offer a connector's tools, as defined here, to the jobs that start after this."""
+    await _set(engine, name, enabled=True, definitions=dict(definitions))
+
+
+async def disable(engine: AsyncEngine, name: str) -> None:
+    """Stop offering a connector's tools to new jobs. Its accepted definitions stay."""
+    await _set(engine, name, enabled=False)
 
 
 async def remove(engine: AsyncEngine, name: str) -> int:
     """Delete a connector and the grants for its tools; return how many it revoked.
 
     A later connector may reuse the name for another server, so this is refused while a
-    job may still use the old one. `set_enabled` always works, and stops new jobs.
+    job may still use the old one. `disable` always works, and stops new jobs.
     """
     tools = [spec.name for spec in (await registry_of(engine, name)).specs]
     async with engine.begin() as connection:

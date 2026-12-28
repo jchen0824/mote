@@ -122,7 +122,10 @@ class McpServer:
     """How the host reaches one MCP server, and which of its tools it may expose.
 
     Config data only: the host starts the process and holds the connection, and
-    `env_from_host` names the variables it passes, never their values.
+    `env_from_host` names the variables it passes, never their values. `pinned` holds
+    the definition of each allowed tool as the operator last accepted it, and a tool
+    whose definition differs is withheld. None, for a server in the MOTE_TOOLS file,
+    pins nothing.
     """
 
     provider: str
@@ -131,6 +134,7 @@ class McpServer:
     args: tuple[str, ...]
     env_from_host: tuple[str, ...]
     allow: tuple[str, ...]
+    pinned: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)

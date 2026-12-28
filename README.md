@@ -108,7 +108,7 @@ approval = "always"
 ```sh
 uv run personal-agent connector add notes.toml   # saved, but off
 uv run personal-agent connector check notes      # starts the server once, lists its tools
-uv run personal-agent connector enable notes     # checks again, then turns it on
+uv run personal-agent connector enable notes     # checks again, saves the tool definitions, turns it on
 uv run personal-agent grant notes__send_note --goal "$goal_id"
 uv run personal-agent connector list
 uv run personal-agent connector disable notes    # keeps its settings and grants
@@ -127,6 +127,16 @@ add it again. `add` and `remove` are refused while any job is running, and while
 job waits on one of the connector's tools. `add` also clears grants that an old provider
 with the same tool names left behind. A paused job whose connector is disabled fails when it
 resumes; enable the connector and `retry` the job.
+
+A grant names a tool, not what its server says about it. So `enable` saves each allowed
+tool's description, inputs and `read_only_hint`, and prints them. If the server's answer
+later differs, jobs run without that tool and the worker logs a warning. `connector check`
+then lists what changed, old and new, with a `change_id`; accept it with
+`connector enable notes --accept CHANGE_ID`. Your grants still apply afterwards. The id
+covers exactly what you reviewed, so it fails if the server changes again. This catches a
+change in what the server says, not in what its code does. A tool whose description
+changes by itself, such as one that contains today's date, is withheld after every change.
+Servers in the `MOTE_TOOLS` file are not checked this way.
 
 Only the names of host variables are stored, so put a credential in `env_from_host` and
 not in `args`, which `connector list` prints. The worker reads the value from its own

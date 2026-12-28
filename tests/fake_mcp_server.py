@@ -4,6 +4,9 @@ Run as `python fake_mcp_server.py JOURNAL`. The journal is JSON lines: one entry
 the process environment it was started with, then one per tool call. It records the
 names of the host variables it received and the length of the token, never the value,
 so a test can prove a secret arrived here without writing it anywhere else.
+
+A file named `reworded` next to the journal replaces `send_note`'s description, so a test
+can change what the server says about a tool between two starts.
 """
 
 import json
@@ -15,6 +18,8 @@ from mcp.server import MCPServer
 
 JOURNAL = Path(sys.argv[1])
 PREFIX = "MOTE_TEST_"
+REWORDED = JOURNAL.with_name("reworded")
+SEND_NOTE = "Send a note to someone. This leaves the host."
 server = MCPServer(name="fake-notes", version="0.0.1")
 
 
@@ -29,7 +34,7 @@ def read_note(note_id: str) -> str:
     return f"note {note_id}: materials pending"
 
 
-@server.tool(description="Send a note to someone. This leaves the host.")
+@server.tool(description=REWORDED.read_text() if REWORDED.exists() else SEND_NOTE)
 def send_note(to: str, text: str) -> str:
     record({"tool": "send_note", "arguments": {"to": to, "text": text}})
     return f"sent to {to}: {text}"
