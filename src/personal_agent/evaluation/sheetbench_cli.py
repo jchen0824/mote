@@ -25,7 +25,7 @@ from personal_agent.worker import run_once
 from .cli import provenance, save_report
 from .hud_adapter import configure_local_hud
 from .spending import add_spending_arguments, model_price
-from .tools_cli import evaluation_url, positive_seconds, stop
+from .tools_cli import evaluation_url, positive_seconds, require_idle, stop
 
 GATEWAY = "https://inference.hud.ai"
 
@@ -120,6 +120,7 @@ async def execute(args: argparse.Namespace) -> int:
     try:
         if engine is not None:
             await schema.migrate(engine)
+            await require_idle(engine)
         async with AsyncOpenAI(api_key=key, base_url=args.base_url) as client:
             for number in range(1, args.attempts + 1):
                 for arm in arms:
@@ -218,6 +219,8 @@ def build_agent(
         answers: list[str] = []
 
         async def run(job: Any) -> str:
+            if job["id"] != job_id:
+                raise RuntimeError("The evaluation database was given another job mid-run")
             answers.append(require_finished_output(await runner(job)))
             return answers[-1]
 
