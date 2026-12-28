@@ -12,9 +12,10 @@ workspace and learned memory. See [research direction](docs/research.md).
 
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
-executor, allow-listed stdio MCP tools and host CLI commands run by that same
-executor, operator approval pauses that resume after a worker restart, synthetic episode fixtures, a preference-memory experiment, and a local HUD adapter. Hosted HUD
-execution, a web UI, remote MCP servers, and multi-user execution are planned. Do not describe this
+executor, allow-listed stdio MCP tools, which the operator can manage as connectors, and
+host CLI commands run by that same executor, operator approval pauses that resume after a
+worker restart, synthetic episode fixtures, a preference-memory experiment, and a local
+HUD adapter. Hosted HUD execution, a web UI, remote MCP servers, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
 
@@ -101,11 +102,11 @@ in a Claude Code cloud session in the Mote environment, which holds the key.
 ## Database migrations
 
 The schema lives in Alembic revisions under `src/personal_agent/migrations/versions`,
-shipped in the package. `store.py` and `control.py` describe the tables; the revisions
+shipped in the package. `store.py`, `control.py` and `connectors.py` describe the tables; the revisions
 create and change them. Every schema change goes through a revision: nobody edits
 tables by hand, with one-off SQL, or with `create_all`.
 
-1. Change the tables in `store.py` or `control.py`.
+1. Change the tables in `store.py`, `control.py` or `connectors.py`.
 2. Generate a revision against a database already at head, using the next number:
    `DATABASE_URL=... uv run alembic revision --autogenerate --rev-id 0003 -m 'add x'`.
 3. Read and fix the generated file. Autogenerate misses renames and data moves, so
@@ -182,6 +183,14 @@ from Cursor's public `cursor/plugins` marketplace) through
   and applied by `denied_argument`, which `invoke_tool` calls as that tool's
   validation: every argument must match a pattern over its whole length, and a
   provider with no pattern takes no argument.
+- `connectors.py`: MCP servers the operator manages by name, one row each in
+  `agent_connectors`, with the same import limits as `control.py`. A row holds a provider
+  entry that `tools.py` validates, and names host variables without their values. The
+  runner reads the enabled ones for every job and merges them with the `MOTE_TOOLS`
+  registry. Enabling grants nothing. There is no edit: `remove` revokes the grants of the
+  connector's tools, takes the workspace lock so no job runs with the old settings, and
+  refuses while a paused run waits on one of them, so a reused name never inherits
+  permission. The model has no tool that reads or writes this table.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
   `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.

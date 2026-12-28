@@ -2,7 +2,7 @@
 
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, NoReturn
@@ -19,6 +19,8 @@ BuiltinName = Literal["read_goal", "save_brief", "notify"]
 # OpenAI rejects dots in tool names, so resolved names stay within this pattern.
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 KINDS: tuple[str, ...] = ("builtin", "mcp_stdio", "mcp_http", "host_cli")
+# Kinds a connector may use; add mcp_http here once the runtime can reach one.
+CONNECTOR_KINDS: tuple[str, ...] = ("mcp_stdio",)
 
 
 class ToolConfigError(ValueError):
@@ -176,8 +178,8 @@ NO_TOOLS = ToolRegistry(())
 DEFAULT_TOOLS = ToolRegistry(tuple(BUILTIN_SPECS.values()))
 
 
-def _fail(path: Path, problem: str) -> NoReturn:
-    raise ToolConfigError(f"MOTE_TOOLS {path}: {problem}")
+def _fail(source: str, problem: str) -> NoReturn:
+    raise ToolConfigError(f"{source}: {problem}")
 
 
 def _provider_label(raw: Mapping[str, Any], index: int) -> str:
@@ -206,7 +208,7 @@ def _problem(error: Mapping[str, Any], raw: Mapping[str, Any]) -> str:
 
 
 def _spec(
-    path: Path,
+    source: str,
     name: str,
     provider: str,
     kind: Kind,
@@ -216,12 +218,12 @@ def _spec(
     dedupe: Dedupe | None,
 ) -> ToolSpec:
     if not NAME_PATTERN.match(name):
-        _fail(path, f"tool {name!r}: name must match {NAME_PATTERN.pattern}")
+        _fail(source, f"tool {name!r}: name must match {NAME_PATTERN.pattern}")
     if name in BUILTIN_SPECS:
         # Built-in checks and policies are keyed by name; a lookalike must not inherit them.
-        _fail(path, f"tool {name!r}: name is reserved for a built-in tool")
+        _fail(source, f"tool {name!r}: name is reserved for a built-in tool")
     if effect == "external" and approval is None:
-        _fail(path, f"external tool {name!r} needs an explicit approval")
+        _fail(source, f"external tool {name!r} needs an explicit approval")
     return ToolSpec(
         name=name,
         provider=provider,
@@ -233,13 +235,13 @@ def _spec(
     )
 
 
-def _command(path: Path, provider: HostCliProvider) -> HostCommand:
+def _command(source: str, provider: HostCliProvider) -> HostCommand:
     patterns = []
     for pattern in provider.allow_args:
         try:
             patterns.append(re.compile(pattern))
         except re.error as error:
-            _fail(path, f"provider {provider.id!r}: allow_args {pattern!r} is no regex ({error})")
+            _fail(source, f"provider {provider.id!r}: allow_args {pattern!r} is no regex ({error})")
     return HostCommand(
         provider=provider.id,
         argv=tuple(provider.argv),
@@ -250,23 +252,23 @@ def _command(path: Path, provider: HostCliProvider) -> HostCommand:
     )
 
 
-def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
+def _resolve(source: str, config: ToolConfig) -> ToolRegistry:
     specs: list[ToolSpec] = []
     servers: list[McpServer] = []
     commands: list[HostCommand] = []
     providers: set[str] = set()
     for provider in config.provider:
         if provider.id in providers:
-            _fail(path, f"provider {provider.id!r} is declared twice")
+            _fail(source, f"provider {provider.id!r} is declared twice")
         providers.add(provider.id)
         if isinstance(provider, BuiltinProvider):
             for builtin in provider.tools:
                 specs.append(replace(BUILTIN_SPECS[builtin], provider=provider.id))
         elif isinstance(provider, HostCliProvider):
-            commands.append(_command(path, provider))
+            commands.append(_command(source, provider))
             specs.append(
                 _spec(
-                    path,
+                    source,
                     provider.id,
                     provider.id,
                     provider.kind,
@@ -292,7 +294,7 @@ def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
                 override = provider.tools.get(name, ToolOverride())
                 specs.append(
                     _spec(
-                        path,
+                        source,
                         f"{provider.id}__{name}",
                         provider.id,
                         provider.kind,
@@ -302,27 +304,77 @@ def _resolve(path: Path, config: ToolConfig) -> ToolRegistry:
                         override.dedupe,
                     )
                 )
+    _reject_repeated_tools(source, specs)
+    return ToolRegistry(tuple(specs), tuple(servers), tuple(commands))
+
+
+def _reject_repeated_tools(source: str, specs: Iterable[ToolSpec]) -> None:
     names: set[str] = set()
     for spec in specs:
         if spec.name in names:
-            _fail(path, f"tool {spec.name!r} is declared twice")
+            _fail(source, f"tool {spec.name!r} is declared twice")
         names.add(spec.name)
-    return ToolRegistry(tuple(specs), tuple(servers), tuple(commands))
+
+
+def _parse(source: str, raw: Mapping[str, Any]) -> ToolConfig:
+    try:
+        return ToolConfig.model_validate(raw)
+    except ValidationError as error:
+        _fail(source, "; ".join(_problem(item, raw) for item in error.errors()))
+
+
+def _read_toml(source: str, path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except OSError as error:
+        _fail(source, f"cannot read the tool config ({error.strerror or error})")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        _fail(source, f"invalid TOML ({error})")
 
 
 def load_registry(path: Path | None) -> ToolRegistry:
     """Read the registry from TOML. Without a config the agent keeps today's built-in tools."""
     if path is None:
         return DEFAULT_TOOLS
-    try:
-        with path.open("rb") as handle:
-            raw = tomllib.load(handle)
-    except OSError as error:
-        _fail(path, f"cannot read the tool config ({error.strerror or error})")
-    except tomllib.TOMLDecodeError as error:
-        _fail(path, f"invalid TOML ({error})")
-    try:
-        config = ToolConfig.model_validate(raw)
-    except ValidationError as error:
-        _fail(path, "; ".join(_problem(item, raw) for item in error.errors()))
-    return _resolve(path, config)
+    source = f"MOTE_TOOLS {path}"
+    return _resolve(source, _parse(source, _read_toml(source, path)))
+
+
+def connector_registry(config: Mapping[str, Any], source: str) -> ToolRegistry:
+    """Resolve one connector: an MCP provider the operator manages by name.
+
+    Its fields and rules are those of a `[[provider]]` entry, so a connector cannot
+    declare anything a config file could not. Built-in tools and host commands stay in
+    the file, and a kind the host cannot run is refused here instead of failing a job.
+    """
+    kind = config.get("kind")
+    if kind in KINDS and kind not in CONNECTOR_KINDS:
+        _fail(source, f"a connector cannot use kind {kind!r}; use {' or '.join(CONNECTOR_KINDS)}")
+    return _resolve(source, _parse(source, {"provider": [dict(config)]}))
+
+
+def read_connector(path: Path) -> dict[str, Any]:
+    """Read one connector's settings from TOML and check them, without the defaults."""
+    source = f"connector file {path}"
+    config = _read_toml(source, path)
+    connector_registry(config, source)
+    return config
+
+
+def merge_registries(registries: Iterable[ToolRegistry]) -> ToolRegistry:
+    """Join registries, refusing a provider or tool name that two of them declare."""
+    specs: list[ToolSpec] = []
+    servers: list[McpServer] = []
+    commands: list[HostCommand] = []
+    providers: set[str] = set()
+    for registry in registries:
+        declared = {spec.provider for spec in registry.specs}
+        if repeated := sorted(providers & declared):
+            _fail("connectors", f"provider {repeated[0]!r} is declared twice")
+        providers |= declared
+        specs += registry.specs
+        servers += registry.servers
+        commands += registry.commands
+    _reject_repeated_tools("connectors", specs)
+    return ToolRegistry(tuple(specs), tuple(servers), tuple(commands))

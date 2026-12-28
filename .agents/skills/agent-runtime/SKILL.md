@@ -40,6 +40,12 @@ in `env_from_host` inside the server process: never in the sandbox, the registry
 tool schema, an effect row or a log line. An external call that committed is
 suppressed on a rerun by the stored effect result; one that did not is repeated.
 
+A connector is the same `mcp_stdio` provider stored in `agent_connectors` instead of the
+file. `runtime.SandboxRunner` calls its `connectors` loader once per job, so keep that read
+inside the job. A connector's name identifies one server: keep `remove` revoking its
+grants and refusing while a run may still use it, and do not add an in-place edit
+without deciding what happens to grants and approvals given to the old settings.
+
 A `host_cli` provider is the same path for a command the sandbox cannot run, because
 its network is off. The host runs the provider's fixed `argv` with
 `create_subprocess_exec`, so no shell sees an argument, with stdin closed and with

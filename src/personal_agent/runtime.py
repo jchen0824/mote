@@ -45,6 +45,7 @@ from agents.sandbox.sandboxes.docker import (
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
+from mcp.types import Tool as McpTool
 from openai.types.responses.response_prompt_param import ResponsePromptParam
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -57,10 +58,12 @@ from .store import paused_run
 from .tools import (
     NO_TOOLS,
     HostCommand,
+    McpServer,
     ToolConfigError,
     ToolRegistry,
     ToolSpec,
     denied_argument,
+    merge_registries,
 )
 
 # Kinds the host can actually run. mcp_http still fails at startup.
@@ -151,6 +154,76 @@ async def mcp_tools(registry: ToolRegistry) -> AsyncIterator[dict[str, RemoteToo
         raise unwrap_group(group) from None
 
 
+async def connect_server(
+    stack: AsyncExitStack, server: McpServer
+) -> tuple[Client, dict[str, McpTool]]:
+    """Start one MCP server and list every tool it offers, allowed or not."""
+    client = await stack.enter_async_context(
+        Client(
+            StdioServerParameters(
+                command=server.command,
+                args=list(server.args),
+                env=host_env(server.provider, server.env_from_host),
+            ),
+            read_timeout_seconds=MCP_TIMEOUT_S,
+        )
+    )
+    offered: dict[str, McpTool] = {}
+    cursor = None
+    for _ in range(MAX_TOOL_PAGES):
+        page = await client.list_tools(cursor=cursor)
+        offered.update({tool.name: tool for tool in page.tools})
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    return client, offered
+
+
+async def check_connector(registry: ToolRegistry) -> dict[str, object]:
+    """Start one connector's server, compare its tools with the settings, and stop it.
+
+    The report is for the operator: which tools the agent would get and under what
+    policy, which it would not, and which allowed names the server does not have.
+    `read_only_hint` is the server's own claim, shown because a tool that changes
+    something but keeps `effect = "none"` would run with no grant.
+    """
+    [server] = registry.servers
+    try:
+        async with AsyncExitStack() as stack:
+            _, offered = await connect_server(stack, server)
+    except ToolConfigError:
+        raise
+    except Exception as error:
+        # An exception group is an Exception too, so one handler covers both shapes.
+        cause = unwrap_group(error)
+        raise ToolConfigError(
+            f"connector {server.provider!r}: cannot reach the server "
+            f"({type(cause).__name__}: {cause})"
+        ) from None
+    specs = {spec.name: spec for spec in registry.specs}
+    allowed = []
+    for name in server.allow:
+        if name not in offered:
+            continue
+        spec = specs[f"{server.provider}__{name}"]
+        hints = offered[name].annotations
+        allowed.append(
+            {
+                "tool": spec.name,
+                "effect": spec.effect,
+                "grant": spec.grant,
+                "approval": spec.approval,
+                "read_only_hint": hints.read_only_hint if hints else None,
+            }
+        )
+    return {
+        "connector": server.provider,
+        "allowed": allowed,
+        "not_allowed": sorted(set(offered) - set(server.allow)),
+        "missing": sorted(set(server.allow) - set(offered)),
+    }
+
+
 async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict[str, RemoteTool]:
     """Start each configured MCP server and keep only its allow-listed tools.
 
@@ -160,24 +233,7 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
     """
     remote: dict[str, RemoteTool] = {}
     for server in registry.servers:
-        client = await stack.enter_async_context(
-            Client(
-                StdioServerParameters(
-                    command=server.command,
-                    args=list(server.args),
-                    env=host_env(server.provider, server.env_from_host),
-                ),
-                read_timeout_seconds=MCP_TIMEOUT_S,
-            )
-        )
-        offered = {}
-        cursor = None
-        for _ in range(MAX_TOOL_PAGES):
-            page = await client.list_tools(cursor=cursor)
-            offered.update({tool.name: tool for tool in page.tools})
-            cursor = page.next_cursor
-            if cursor is None:
-                break
+        client, offered = await connect_server(stack, server)
         missing = sorted(set(server.allow) - set(offered))
         if missing:
             raise ToolConfigError(
@@ -272,6 +328,7 @@ class SandboxRunner:
         resumable: bool = True,
         meter: UsageMeter | None = None,
         on_answer: Callable[[Job, str], Awaitable[None]] | None = None,
+        connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -292,6 +349,8 @@ class SandboxRunner:
         self.meter = meter
         # Called with the answer before memory generation, which can take minutes.
         self.on_answer = on_answer
+        # Read again for every job, so the operator changes connectors without a restart.
+        self.connectors = connectors
 
     async def __call__(self, job: Job) -> str | Paused:
         if not os.getenv("OPENAI_API_KEY") or not self.settings.model:
@@ -302,11 +361,16 @@ class SandboxRunner:
         # The host owns every MCP connection for the length of one job: it starts the
         # servers here, gives the agent proxy tools that go through control.invoke_tool,
         # and closes the server processes when the job ends.
-        async with mcp_tools(self.tools) as remote:
-            result = await self._run(job, remote)
+        tools = self.tools
+        if self.connectors is not None:
+            tools = merge_registries([tools, await self.connectors()])
+        async with mcp_tools(tools) as remote:
+            result = await self._run(job, tools, remote)
         return result
 
-    async def _run(self, job: Job, remote: Mapping[str, RemoteTool]) -> str | Paused:
+    async def _run(
+        self, job: Job, registry: ToolRegistry, remote: Mapping[str, RemoteTool]
+    ) -> str | Paused:
         directory = self.settings.data_dir
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         state_path = directory / "sandbox.json"
@@ -349,7 +413,7 @@ class SandboxRunner:
                 model=task_model,
                 output_type=self.output_type,
                 tools=await build_tools(
-                    self.tools, self.engine, job["id"], remote, approved=approved
+                    registry, self.engine, job["id"], remote, approved=approved
                 ),
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
@@ -380,7 +444,14 @@ class SandboxRunner:
             start: str | RunState[None] = job["prompt"]
             if paused is not None:
                 start = await RunState.from_string(agent, paused.state)
+                available = {tool.name for tool in agent.tools}
                 for call in start.get_interruptions():
+                    if call.tool_name not in available:
+                        # The SDK would drop the call and let the run go on without it.
+                        raise ToolConfigError(
+                            f"The paused call needs {call.tool_name}, which is not available; "
+                            "enable its connector and retry the job"
+                        )
                     decided = paused.decided_by_call_id.get(call.call_id or "")
                     if decided is None:
                         raise ValueError(f"No operator decision for call {call.call_id}")
