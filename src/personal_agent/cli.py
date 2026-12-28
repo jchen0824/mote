@@ -1,18 +1,20 @@
 import argparse
 import asyncio
 import json
+from argparse import Namespace
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from . import control
+from . import connectors, control
 from .config import Settings
-from .runtime import SandboxRunner
+from .runtime import SandboxRunner, check_connector
 from .schema import migrate
 from .store import enqueue, list_jobs, record_answer, retry
-from .tools import load_registry
+from .tools import ToolConfigError, load_registry, merge_registries, read_connector
 from .worker import run_once
 
 
@@ -57,6 +59,28 @@ def parser() -> argparse.ArgumentParser:
         dest="every_goal",
         help="Allow the tool for every goal and every plain task",
     )
+    connector = commands.add_parser(
+        "connector", help="Manage connectors: MCP servers the agent can use"
+    ).add_subparsers(dest="action", required=True)
+    connector.add_parser(
+        "add", help="Save a connector from a TOML file; it stays off until enabled"
+    ).add_argument("file", type=Path)
+    connector.add_parser("list", help="Show every connector and its settings")
+    enable = connector.add_parser(
+        "enable", help="Check a connector, then offer its tools from the next job on"
+    )
+    enable.add_argument("name")
+    enable.add_argument(
+        "--accept",
+        metavar="CHANGE_ID",
+        help="Accept the changed tool definitions that `connector check` showed with this id",
+    )
+    for action, purpose in (
+        ("check", "Start the server once and compare its tools with the settings"),
+        ("disable", "Stop offering a connector's tools from the next job on"),
+        ("remove", "Delete a connector and every grant for its tools"),
+    ):
+        connector.add_parser(action, help=purpose).add_argument("name")
     pause = commands.add_parser("pause-goal", help="Disable actions and future wakes for a goal")
     pause.add_argument("goal_id")
     event = commands.add_parser(
@@ -77,6 +101,37 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namespace) -> object:
+    """Run one `connector` command and return what to print."""
+    if args.action == "add":
+        config = read_connector(args.file)
+        # The file named by MOTE_TOOLS and the other connectors share one set of names.
+        return await connectors.add(engine, config, load_registry(settings.tools_path))
+    if args.action == "list":
+        return await connectors.listing(engine)
+    if args.action == "disable":
+        await connectors.disable(engine, args.name)
+        return {"connector": args.name, "enabled": False}
+    if args.action == "remove":
+        revoked = await connectors.remove(engine, args.name)
+        return {"connector": args.name, "removed": True, "grants_revoked": revoked}
+    report, definitions = await check_connector(await connectors.registry_of(engine, args.name))
+    if args.action == "enable":
+        if report["missing"]:
+            raise ToolConfigError(
+                f"connector {args.name!r}: the server does not offer {report['missing']}"
+            )
+        if report["changed"] and args.accept != report["change_id"]:
+            raise ToolConfigError(
+                f"connector {args.name!r}: the server changed how it defines its tools. Review "
+                f"`changed` in `connector check {args.name}`, then pass its change_id to "
+                f"`connector enable {args.name} --accept`"
+            )
+        await connectors.enable(engine, args.name, definitions)
+        report["enabled"] = True
+    return report
+
+
 async def execute(args: argparse.Namespace) -> None:
     settings = Settings.from_env()
     engine = create_async_engine(settings.database_url)
@@ -91,7 +146,10 @@ async def execute(args: argparse.Namespace) -> None:
                 )
             )
         elif args.command == "grant":
-            registered = {spec.name for spec in load_registry(settings.tools_path).specs}
+            everything = merge_registries(
+                [load_registry(settings.tools_path), await connectors.load(engine, enabled=None)]
+            )
+            registered = {spec.name for spec in everything.specs}
             if args.tool not in registered:
                 raise ValueError(
                     f"Unknown tool {args.tool!r}; registered tools: {sorted(registered)}"
@@ -100,6 +158,8 @@ async def execute(args: argparse.Namespace) -> None:
                 engine, args.tool, None if args.every_goal else args.goal_id
             )
             print(json.dumps({"grant_id": grant_id, "tool": args.tool}))
+        elif args.command == "connector":
+            print(json.dumps(await manage_connector(engine, settings, args), default=str, indent=2))
         elif args.command == "pause-goal":
             await control.pause_goal(engine, args.goal_id)
             print("Goal paused")
@@ -131,6 +191,7 @@ async def execute(args: argparse.Namespace) -> None:
                 engine,
                 tools=load_registry(settings.tools_path),
                 on_answer=partial(record_answer, engine),
+                connectors=partial(connectors.load, engine),
             )
             while True:
                 worked = await run_once(engine, runner)

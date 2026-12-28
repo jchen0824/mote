@@ -86,6 +86,65 @@ PostgreSQL cannot store a NUL character or half of a surrogate pair. Mote replac
 with U+FFFD, and NaN or infinity with null, in every tool call's arguments and result
 and in the job's answer, so none of them can lose a record or stop the queue.
 
+## Connectors
+
+A connector is an MCP server you manage by name, kept in PostgreSQL instead of in the
+`MOTE_TOOLS` file. A change applies from the next job, with no worker restart. Describe
+the server in a TOML file with the fields of an `mcp_stdio` provider, without the
+`[[provider]]` line:
+
+```toml
+id = "notes"
+kind = "mcp_stdio"
+command = "notes-mcp"
+env_from_host = ["NOTES_TOKEN"]
+allow = ["read_note", "send_note"]
+
+[tools.send_note]
+effect = "external"
+approval = "always"
+```
+
+```sh
+uv run personal-agent connector add notes.toml   # saved, but off
+uv run personal-agent connector check notes      # starts the server once, lists its tools
+uv run personal-agent connector enable notes     # checks again, saves the tool definitions, turns it on
+uv run personal-agent grant notes__send_note --goal "$goal_id"
+uv run personal-agent connector list
+uv run personal-agent connector disable notes    # keeps its settings and grants
+uv run personal-agent connector remove notes     # deletes both
+```
+
+`check` shows the policy each allowed tool gets, the tools the server offers that you
+did not allow, and any allowed name it does not have. It also shows the server's own
+`read_only_hint`. If that is `false` for a tool whose `effect` is `none`, set an effect:
+a tool with no effect needs no grant.
+
+Enabling a connector grants nothing. Its tools go through the same grants, approvals and
+audit log as every other tool. There is no edit command, because a changed command or
+allow list is a new thing to approve: remove the connector, which revokes its grants, and
+add it again. `add` and `remove` are refused while any job is running, and while a paused
+job waits on one of the connector's tools. `add` also clears grants that an old provider
+with the same tool names left behind. A paused job whose connector is disabled fails when it
+resumes; enable the connector and `retry` the job.
+
+A grant names a tool, not what its server says about it. So `enable` saves each allowed
+tool's description, inputs and `read_only_hint`, and prints them. If the server's answer
+later differs, jobs run without that tool and the worker logs a warning. `connector check`
+then lists what changed, old and new, with a `change_id`; accept it with
+`connector enable notes --accept CHANGE_ID`. Your grants still apply afterwards. The id
+covers exactly what you reviewed, so it fails if the server changes again. This catches a
+change in what the server says, not in what its code does. A tool whose description
+changes by itself, such as one that contains today's date, is withheld after every change.
+Servers in the `MOTE_TOOLS` file are not checked this way.
+
+Only the names of host variables are stored, so put a credential in `env_from_host` and
+not in `args`, which `connector list` prints. The worker reads the value from its own
+environment: a variable set only in the shell that ran `enable` is still missing there.
+As with a server in the file, a job fails and the worker stops if an enabled connector's
+server cannot start. A name may be used in the file or as a connector, not both. Remote
+servers (`mcp_http`) and sign-in are not supported yet.
+
 ## Host CLI tools
 
 The sandbox has no network, so a CLI that needs the network or a credential cannot

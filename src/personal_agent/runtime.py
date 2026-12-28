@@ -1,5 +1,7 @@
 import asyncio
+import hashlib
 import json
+import logging
 import os
 import shlex
 import signal
@@ -47,6 +49,7 @@ from agents.sandbox.sandboxes.docker import (
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
+from mcp.types import Tool as McpTool
 from openai.types.responses.response_prompt_param import ResponsePromptParam
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -59,11 +62,15 @@ from .store import paused_run
 from .tools import (
     NO_TOOLS,
     HostCommand,
+    McpServer,
     ToolConfigError,
     ToolRegistry,
     ToolSpec,
     denied_argument,
+    merge_registries,
 )
+
+logger = logging.getLogger(__name__)
 
 # Kinds the host can actually run. mcp_http still fails at startup.
 SUPPORTED_KINDS = ("builtin", "mcp_stdio", "host_cli")
@@ -153,33 +160,124 @@ async def mcp_tools(registry: ToolRegistry) -> AsyncIterator[dict[str, RemoteToo
         raise unwrap_group(group) from None
 
 
+async def connect_server(
+    stack: AsyncExitStack, server: McpServer
+) -> tuple[Client, dict[str, McpTool]]:
+    """Start one MCP server and list every tool it offers, allowed or not."""
+    client = await stack.enter_async_context(
+        Client(
+            StdioServerParameters(
+                command=server.command,
+                args=list(server.args),
+                env=host_env(server.provider, server.env_from_host),
+            ),
+            read_timeout_seconds=MCP_TIMEOUT_S,
+        )
+    )
+    offered: dict[str, McpTool] = {}
+    cursor = None
+    for _ in range(MAX_TOOL_PAGES):
+        page = await client.list_tools(cursor=cursor)
+        offered.update({tool.name: tool for tool in page.tools})
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    return client, offered
+
+
+def tool_definition(tool: McpTool) -> str:
+    """What a server says about one tool, as canonical JSON text to save and compare.
+
+    The description and input schema are what the model reads. The read-only hint is what
+    the operator reads when choosing an effect.
+    """
+    hints = tool.annotations
+    return json.dumps(
+        {
+            "description": tool.description,
+            "input_schema": tool.input_schema,
+            "read_only_hint": hints.read_only_hint if hints else None,
+        },
+        sort_keys=True,
+    )
+
+
+async def check_connector(
+    registry: ToolRegistry,
+) -> tuple[dict[str, object], dict[str, str]]:
+    """Start one connector's server, compare its tools with the settings, and stop it.
+
+    The report is for the operator: which tools the agent would get and under what
+    policy, which it would not, and which allowed names the server does not have.
+    `read_only_hint` is the server's own claim, shown because a tool that changes
+    something but keeps `effect = "none"` would run with no grant. `changed` compares each
+    definition with the one the operator last accepted, and `change_id` names exactly the
+    definitions in this report, so accepting them cannot accept a later answer.
+
+    Also returns the allowed tools' definitions, for `connectors.enable` to save.
+    """
+    [server] = registry.servers
+    try:
+        async with AsyncExitStack() as stack:
+            _, offered = await connect_server(stack, server)
+    except ToolConfigError:
+        raise
+    except Exception as error:
+        # An exception group is an Exception too, so one handler covers both shapes.
+        cause = unwrap_group(error)
+        raise ToolConfigError(
+            f"connector {server.provider!r}: cannot reach the server "
+            f"({type(cause).__name__}: {cause})"
+        ) from None
+    specs = {spec.name: spec for spec in registry.specs}
+    definitions = {name: tool_definition(offered[name]) for name in server.allow if name in offered}
+    allowed = []
+    for name, definition in definitions.items():
+        spec = specs[f"{server.provider}__{name}"]
+        allowed.append(
+            {
+                "tool": spec.name,
+                "effect": spec.effect,
+                "grant": spec.grant,
+                "approval": spec.approval,
+                **json.loads(definition),
+            }
+        )
+    pinned = server.pinned or {}
+    changed = [
+        {
+            "tool": f"{server.provider}__{name}",
+            "accepted": json.loads(pinned[name]),
+            "offered": json.loads(definition),
+        }
+        for name, definition in definitions.items()
+        if name in pinned and pinned[name] != definition
+    ]
+    report: dict[str, object] = {
+        "connector": server.provider,
+        "allowed": allowed,
+        "changed": changed,
+        "not_allowed": sorted(set(offered) - set(server.allow)),
+        "missing": sorted(set(server.allow) - set(offered)),
+    }
+    if changed:
+        content = json.dumps(definitions, sort_keys=True).encode()
+        report["change_id"] = hashlib.sha256(content).hexdigest()
+    return report, definitions
+
+
 async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict[str, RemoteTool]:
     """Start each configured MCP server and keep only its allow-listed tools.
 
     The stack owns every connection, so leaving the caller's `async with` closes the
     server processes. A tool named in `allow` that the server does not offer is a
-    configuration error, not a silently missing tool.
+    configuration error, not a silently missing tool. A tool whose definition is not the
+    one the operator accepted is withheld and the job goes on without it, so a server
+    cannot reword a granted tool, or stop the worker by doing so.
     """
     remote: dict[str, RemoteTool] = {}
     for server in registry.servers:
-        client = await stack.enter_async_context(
-            Client(
-                StdioServerParameters(
-                    command=server.command,
-                    args=list(server.args),
-                    env=host_env(server.provider, server.env_from_host),
-                ),
-                read_timeout_seconds=MCP_TIMEOUT_S,
-            )
-        )
-        offered = {}
-        cursor = None
-        for _ in range(MAX_TOOL_PAGES):
-            page = await client.list_tools(cursor=cursor)
-            offered.update({tool.name: tool for tool in page.tools})
-            cursor = page.next_cursor
-            if cursor is None:
-                break
+        client, offered = await connect_server(stack, server)
         missing = sorted(set(server.allow) - set(offered))
         if missing:
             raise ToolConfigError(
@@ -187,6 +285,15 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
             )
         for name in server.allow:
             tool = offered[name]
+            if server.pinned is not None and server.pinned.get(name) != tool_definition(tool):
+                logger.warning(
+                    "Withheld %s__%s: the server's definition is not the one you accepted. "
+                    "Run `personal-agent connector check %s`",
+                    server.provider,
+                    name,
+                    server.provider,
+                )
+                continue
             remote[f"{server.provider}__{name}"] = RemoteTool(
                 client=client,
                 name=name,
@@ -277,6 +384,7 @@ class SandboxRunner:
         model: Model | None = None,
         max_turns: int = 20,
         workspace: bool = True,
+        connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
     ):
         # A provider the host cannot run, or a named host variable it cannot read,
         # fails the worker at startup instead of mid-job.
@@ -303,6 +411,8 @@ class SandboxRunner:
         self.max_turns = max_turns
         # False leaves the agent only its registry tools: no memory, files or shell.
         self.workspace = workspace
+        # Read again for every job, so the operator changes connectors without a restart.
+        self.connectors = connectors
 
     async def __call__(self, job: Job) -> str | Paused:
         has_model = self.model is not None or os.getenv("OPENAI_API_KEY")
@@ -314,11 +424,16 @@ class SandboxRunner:
         # The host owns every MCP connection for the length of one job: it starts the
         # servers here, gives the agent proxy tools that go through control.invoke_tool,
         # and closes the server processes when the job ends.
-        async with mcp_tools(self.tools) as remote:
-            result = await self._run(job, remote)
+        tools = self.tools
+        if self.connectors is not None:
+            tools = merge_registries([tools, await self.connectors()])
+        async with mcp_tools(tools) as remote:
+            result = await self._run(job, tools, remote)
         return result
 
-    async def _run(self, job: Job, remote: Mapping[str, RemoteTool]) -> str | Paused:
+    async def _run(
+        self, job: Job, registry: ToolRegistry, remote: Mapping[str, RemoteTool]
+    ) -> str | Paused:
         directory = self.settings.data_dir
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         state_path = directory / "sandbox.json"
@@ -361,7 +476,7 @@ class SandboxRunner:
                 model=task_model,
                 output_type=self.output_type,
                 tools=await build_tools(
-                    self.tools, self.engine, job["id"], remote, approved=approved
+                    registry, self.engine, job["id"], remote, approved=approved
                 ),
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
@@ -394,7 +509,15 @@ class SandboxRunner:
             start: str | RunState[None] = job["prompt"]
             if paused is not None:
                 start = await RunState.from_string(agent, paused.state)
+                available = {tool.name for tool in agent.tools}
                 for call in start.get_interruptions():
+                    if call.tool_name not in available:
+                        # The SDK would drop the call and let the run go on without it.
+                        raise ToolConfigError(
+                            f"The paused call needs {call.tool_name}, which is not available; "
+                            "run `personal-agent connector check` on its connector, enable it "
+                            "and retry the job"
+                        )
                     decided = paused.decided_by_call_id.get(call.call_id or "")
                     if decided is None:
                         raise ValueError(f"No operator decision for call {call.call_id}")

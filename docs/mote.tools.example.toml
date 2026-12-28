@@ -8,8 +8,9 @@ id = "core"
 kind = "builtin"
 tools = ["read_goal", "save_brief", "notify"]
 
-# An MCP server over stdio. The host starts this command for the length of a job,
-# lists its tools, and exposes one proxy tool per name in allow, so the server cannot
+# An MCP server over stdio. To add one without restarting the worker, save it as a
+# connector instead: see "Connectors" in the README.
+# The host starts this command for the length of a job, lists its tools, and exposes one proxy tool per name in allow, so the server cannot
 # widen its own reach. Tool names are prefixed with the provider id, so this exposes
 # github__list_issues. A name in allow that the server does not offer is an error.
 # Every proxied call goes through the same grants, dedupe and audit log as a built-in
