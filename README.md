@@ -52,12 +52,12 @@ is the behavior before the registry existed. Set `MOTE_TOOLS` to a TOML file to 
 a subset, and to declare the effect, approval, grant and dedupe policy of each tool.
 See [the example config](docs/mote.tools.example.toml).
 
-`builtin`, `mcp_stdio` and `host_cli` providers run today. A worker configured with
-`mcp_http` exits at startup, and so does a bad config, before any job runs.
+A worker with a bad config exits at startup, before any job runs.
 
 ## MCP servers
 
-An `mcp_stdio` provider adds one MCP server. The host starts it for the length of a
+An `mcp_stdio` provider adds one MCP server that the host starts, and an `mcp_http`
+provider adds a [remote one](#remote-servers). The host connects to it for the length of a
 job, lists its tools, and gives the agent one proxy tool per name in `allow`, so a
 tool the server offers but the config does not list never reaches the model. The
 model-facing schema is the server's own `inputSchema`, and its description is the
@@ -86,12 +86,37 @@ PostgreSQL cannot store a NUL character or half of a surrogate pair. Mote replac
 with U+FFFD, and NaN or infinity with null, in every tool call's arguments and result
 and in the job's answer, so none of them can lose a record or stop the queue.
 
+### Remote servers
+
+```toml
+[[provider]]
+id = "notes"
+kind = "mcp_http"
+url = "https://notes.example.com/mcp"
+token_from_host = "NOTES_TOKEN"
+allow = ["read_note", "send_note"]
+```
+
+`token_from_host` names the host variable that holds the bearer token; leave it out if the
+server needs none. The host sends the token to the server and nowhere else: a redirect to
+another host is not followed. The URL must use `https`, except on this machine, and may not
+hold a user name or password. It is saved and listed as written, so do not put a key in its
+query either. Sign-in and token refresh are not supported yet, so replace an expired token
+in the worker's environment and restart the worker.
+
+A remote server can fail without anything changing here, so it does not stop the worker. If
+it cannot be reached or refuses the token when a job starts, the worker logs a warning and
+the job runs without its tools; if it drops one allowed tool, the job runs without that one.
+If the connection breaks during a call, that call is recorded as `failed_tool_error`, and the
+server may still have acted on it. A job paused on one of the withheld tools does fail when it
+resumes, and stops the worker: `retry` it once the server is back.
+
 ## Connectors
 
 A connector is an MCP server you manage by name, kept in PostgreSQL instead of in the
 `MOTE_TOOLS` file. A change applies from the next job, with no worker restart. Describe
-the server in a TOML file with the fields of an `mcp_stdio` provider, without the
-`[[provider]]` line:
+the server in a TOML file with the fields of an `mcp_stdio` or `mcp_http` provider, without
+the `[[provider]]` line:
 
 ```toml
 id = "notes"
@@ -107,7 +132,7 @@ approval = "always"
 
 ```sh
 uv run personal-agent connector add notes.toml   # saved, but off
-uv run personal-agent connector check notes      # starts the server once, lists its tools
+uv run personal-agent connector check notes      # connects once, lists its tools
 uv run personal-agent connector enable notes     # checks again, saves the tool definitions, turns it on
 uv run personal-agent grant notes__send_note --goal "$goal_id"
 uv run personal-agent connector list
@@ -138,12 +163,12 @@ change in what the server says, not in what its code does. A tool whose descript
 changes by itself, such as one that contains today's date, is withheld after every change.
 Servers in the `MOTE_TOOLS` file are not checked this way.
 
-Only the names of host variables are stored, so put a credential in `env_from_host` and
-not in `args`, which `connector list` prints. The worker reads the value from its own
+Only the names of host variables are stored, so put a credential in `env_from_host` or
+`token_from_host` and not in `args`, which `connector list` prints. The worker reads the value from its own
 environment: a variable set only in the shell that ran `enable` is still missing there.
-As with a server in the file, a job fails and the worker stops if an enabled connector's
-server cannot start. A name may be used in the file or as a connector, not both. Remote
-servers (`mcp_http`) and sign-in are not supported yet.
+As with a server in the file, a job fails and the worker stops if the command of an enabled
+`mcp_stdio` connector cannot start. A name may be used in the file or as a connector, not
+both.
 
 ## Host CLI tools
 

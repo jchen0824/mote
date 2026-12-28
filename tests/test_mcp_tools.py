@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -11,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from agents.sandbox.sandboxes.docker import DockerSandboxClientOptions
 from agents.tool_context import ToolContext
+from remote_mcp import RemoteServer
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import control, runtime
@@ -26,7 +29,15 @@ BUILTINS = {"read_goal", "save_brief", "notify"}
 UNUSED = "postgresql+asyncpg://unused:unused@localhost/unused"
 
 
-def write_config(tmp_path, journal, allow=("read_note", "send_note", "archive_note")):
+def write_config(tmp_path, journal, allow=("read_note", "send_note", "archive_note"), url=None):
+    """Declare the fake server as a process to start or, with a `url`, as a remote server."""
+    reach = (
+        f'kind = "mcp_stdio"\ncommand = {json.dumps(sys.executable)}\n'
+        f"args = [{json.dumps(str(SERVER))}, {json.dumps(str(journal))}]\n"
+        'env_from_host = ["MOTE_TEST_TOKEN"]\n'
+        if url is None
+        else f'kind = "mcp_http"\nurl = "{url}"\ntoken_from_host = "MOTE_TEST_TOKEN"\n'
+    )
     path = tmp_path / "mote.tools.toml"
     path.write_text(
         "[[provider]]\n"
@@ -35,10 +46,7 @@ def write_config(tmp_path, journal, allow=("read_note", "send_note", "archive_no
         'tools = ["read_goal", "save_brief", "notify"]\n'
         "\n[[provider]]\n"
         'id = "notes"\n'
-        'kind = "mcp_stdio"\n'
-        f"command = {json.dumps(sys.executable)}\n"
-        f"args = [{json.dumps(str(SERVER))}, {json.dumps(str(journal))}]\n"
-        'env_from_host = ["MOTE_TEST_TOKEN"]\n'
+        f"{reach}"
         f"allow = {json.dumps(list(allow))}\n"
         'default_effect = "none"\n'
         + (
@@ -101,17 +109,6 @@ def test_a_missing_host_variable_fails_at_startup_without_naming_its_value(tmp_p
     assert "MOTE_TEST_TOKEN is not set" in str(error.value)
 
 
-def test_http_providers_still_fail_at_startup(tmp_path):
-    path = tmp_path / "mote.tools.toml"
-    path.write_text(
-        '[[provider]]\nid = "github"\nkind = "mcp_http"\nurl = "https://example.test"\n'
-        'allow = ["list_issues"]\n'
-    )
-    settings = Settings(UNUSED, tmp_path, "model", "image", path)
-    with pytest.raises(ToolConfigError, match="mcp_http providers are not supported yet"):
-        runtime.SandboxRunner(settings, None, tools=load_registry(settings.tools_path))
-
-
 def test_an_allowed_tool_the_server_does_not_offer_fails_clearly(tmp_path, monkeypatch):
     monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
     journal = tmp_path / "journal.jsonl"
@@ -125,15 +122,25 @@ def test_an_allowed_tool_the_server_does_not_offer_fails_clearly(tmp_path, monke
         asyncio.run(scenario())
 
 
+@pytest.fixture
+def remote_server(tmp_path):
+    server = RemoteServer(tmp_path / "journal.jsonl", TOKEN)
+    server.start()
+    yield server
+    server.stop()
+
+
 @pytest.mark.integration
+@pytest.mark.parametrize("transport", ["stdio", "http"])
 def test_mcp_proxy_tools_are_granted_audited_and_deduplicated(
-    database, tmp_path, monkeypatch, caplog
+    database, tmp_path, monkeypatch, caplog, request, transport
 ):
+    url = request.getfixturevalue("remote_server").url if transport == "http" else None
     caplog.set_level(logging.DEBUG)
     monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
     monkeypatch.setenv("MOTE_TEST_UNLISTED", "unlisted-secret-value")
     journal = tmp_path / "journal.jsonl"
-    registry = load_registry(write_config(tmp_path, journal))
+    registry = load_registry(write_config(tmp_path, journal, url=url))
     sent = {"to": "ops", "text": "Maple review brief is ready."}
     schemas = {}
 
@@ -415,3 +422,122 @@ def test_an_error_result_records_no_effect_so_a_retry_calls_again(database, tmp_
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def remote_registry(tmp_path, url, allow=("read_note", "send_note")):
+    return load_registry(write_config(tmp_path, tmp_path / "journal.jsonl", allow, url))
+
+
+@pytest.mark.integration
+def test_a_remote_server_that_goes_away_fails_the_call_and_not_the_job(
+    database, tmp_path, monkeypatch, remote_server
+):
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    registry = remote_registry(tmp_path, remote_server.url)
+
+    async def scenario():
+        engine = create_async_engine(database)
+        try:
+            await goal_and_job(engine)
+
+            async def runner(job):
+                async with runtime.mcp_tools(registry) as remote:
+                    built = await runtime.build_tools(registry, engine, job["id"], remote)
+                    tools = {tool.name: tool for tool in built}
+                    read = await call(tools, "notes__read_note", {"note_id": "17"})
+                    assert read["content"][0]["text"] == "note 17: materials pending"
+                    remote_server.stop()
+                    return json.dumps(await call(tools, "notes__read_note", {"note_id": "18"}))
+
+            assert await run_once(engine, runner) == "completed"
+            state = await control.inspect_state(engine)
+            outcomes = {
+                attempt["arguments"]["note_id"]: attempt["outcome"]
+                for attempt in state["agent_action_attempts"]
+            }
+            assert outcomes == {"17": "read", "18": "failed_tool_error"}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+async def offered_to_a_job(registry):
+    async with runtime.mcp_tools(registry) as remote:
+        return sorted(remote)
+
+
+def test_a_job_goes_on_without_a_remote_server_it_cannot_use(
+    tmp_path, monkeypatch, caplog, remote_server
+):
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    registry = remote_registry(tmp_path, remote_server.url)
+    assert asyncio.run(offered_to_a_job(registry)) == ["notes__read_note", "notes__send_note"]
+
+    # A tool the server dropped is left out, and the others stay.
+    dropped = remote_registry(tmp_path, remote_server.url, ("read_note", "invented"))
+    assert asyncio.run(offered_to_a_job(dropped)) == ["notes__read_note"]
+    assert "Withheld ['invented'] of notes" in caplog.text
+
+    wrong = "wrong-token-0123456789"
+    monkeypatch.setenv("MOTE_TEST_TOKEN", wrong)
+    assert asyncio.run(offered_to_a_job(registry)) == []
+    assert "Withheld every tool of notes" in caplog.text
+    with pytest.raises(ToolConfigError, match="AuthorizationRequiredError") as error:
+        asyncio.run(runtime.check_connector(registry))
+    assert wrong not in str(error.value) + caplog.text
+
+    remote_server.stop()
+    caplog.clear()
+    assert asyncio.run(offered_to_a_job(registry)) == []
+    assert "Withheld every tool of notes" in caplog.text
+
+
+def test_the_token_is_not_sent_along_a_redirect_to_another_host(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    requests = []
+
+    def handler(name, location):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append((name, self.headers.get("Authorization")))
+                self.send_response(307 if location else 500)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_DELETE = do_POST
+
+            def log_message(self, *arguments):
+                pass
+
+        return Handler
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), handler("elsewhere", None)) as elsewhere,
+        ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            handler("configured", f"http://127.0.0.1:{elsewhere.server_port}/mcp"),
+        ) as configured,
+    ):
+        for listener in (elsewhere, configured):
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+        registry = remote_registry(tmp_path, f"http://127.0.0.1:{configured.server_port}/mcp")
+        with pytest.raises(ToolConfigError, match="cannot reach the server") as error:
+            asyncio.run(runtime.check_connector(registry))
+        for listener in (elsewhere, configured):
+            listener.shutdown()
+    # The configured server did get the token, and the one it pointed to got no request.
+    assert set(requests) == {("configured", f"Bearer {TOKEN}")}
+    assert TOKEN not in str(error.value) + caplog.text
+
+
+def test_a_token_that_cannot_be_a_header_is_refused_without_showing_it(tmp_path, monkeypatch):
+    broken = "secret-value\nX-Other: 1"
+    monkeypatch.setenv("MOTE_TEST_TOKEN", broken)
+    registry = remote_registry(tmp_path, "http://127.0.0.1:9/mcp")
+    with pytest.raises(ToolConfigError, match="cannot reach the server") as error:
+        asyncio.run(runtime.check_connector(registry))
+    assert "secret-value" not in str(error.value)

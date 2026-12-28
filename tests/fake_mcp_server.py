@@ -1,9 +1,12 @@
-"""A fake stdio MCP server for the proxy-tool tests. It records what it is asked to do.
+"""A fake MCP server for the proxy-tool tests. It records what it is asked to do.
 
-Run as `python fake_mcp_server.py JOURNAL`. The journal is JSON lines: one entry for
-the process environment it was started with, then one per tool call. It records the
-names of the host variables it received and the length of the token, never the value,
-so a test can prove a secret arrived here without writing it anywhere else.
+Run as `python fake_mcp_server.py JOURNAL` for stdio, or with a PORT after it to serve
+HTTP on this machine to callers that send MOTE_TEST_TOKEN as their bearer token.
+
+The journal is JSON lines: one entry for the process environment it was started with,
+then one per tool call. It records the names of the host variables it received and the
+length of the token, never the value, so a test can prove a secret arrived here without
+writing it anywhere else.
 
 A file named `reworded` next to the journal replaces `send_note`'s description, so a test
 can change what the server says about a tool between two starts.
@@ -15,12 +18,39 @@ import sys
 from pathlib import Path
 
 from mcp.server import MCPServer
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from pydantic import AnyHttpUrl
 
 JOURNAL = Path(sys.argv[1])
 PREFIX = "MOTE_TEST_"
 REWORDED = JOURNAL.with_name("reworded")
 SEND_NOTE = "Send a note to someone. This leaves the host."
-server = MCPServer(name="fake-notes", version="0.0.1")
+PORT = int(sys.argv[2]) if len(sys.argv) > 2 else None
+
+
+class OneToken:
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if token != os.environ[f"{PREFIX}TOKEN"]:
+            return None
+        return AccessToken(token=token, client_id="mote", scopes=[])
+
+
+def build() -> MCPServer:
+    if PORT is None:
+        return MCPServer(name="fake-notes", version="0.0.1")
+    address = AnyHttpUrl(f"http://127.0.0.1:{PORT}/mcp")
+    return MCPServer(
+        name="fake-notes",
+        version="0.0.1",
+        token_verifier=OneToken(),
+        auth=AuthSettings(
+            issuer_url=address, resource_server_url=address, validate_token_resource=False
+        ),
+    )
+
+
+server = build()
 
 
 def record(entry: dict[str, object]) -> None:
@@ -65,4 +95,7 @@ if __name__ == "__main__":
             "token_length": len(os.environ.get(f"{PREFIX}TOKEN", "")),
         }
     )
-    server.run("stdio")
+    if PORT is None:
+        server.run("stdio")
+    else:
+        server.run("streamable-http", port=PORT)
