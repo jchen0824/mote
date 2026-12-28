@@ -187,10 +187,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   `agent_connectors`, with the same import limits as `control.py`. A row holds a provider
   entry that `tools.py` validates, and names host variables without their values. The
   runner reads the enabled ones for every job and merges them with the `MOTE_TOOLS`
-  registry. Enabling grants nothing. There is no edit: `remove` revokes the grants of the
-  connector's tools, takes the workspace lock so no job runs with the old settings, and
-  refuses while a paused run waits on one of them, so a reused name never inherits
-  permission. The model has no tool that reads or writes this table.
+  registry. Enabling grants nothing. There is no edit: `add` and `remove` both revoke the
+  grants of the connector's tools, take the workspace lock so no job runs with other
+  settings, and refuse while a paused run waits on one of them, so a reused name never
+  inherits permission. The model has no tool that reads or writes this table.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
   `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.

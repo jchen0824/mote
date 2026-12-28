@@ -42,8 +42,8 @@ suppressed on a rerun by the stored effect result; one that did not is repeated.
 
 A connector is the same `mcp_stdio` provider stored in `agent_connectors` instead of the
 file. `runtime.SandboxRunner` calls its `connectors` loader once per job, so keep that read
-inside the job. A connector's name identifies one server: keep `remove` revoking its
-grants and refusing while a run may still use it, and do not add an in-place edit
+inside the job. A connector's name identifies one server: keep `add` and `remove` revoking
+its grants and refusing while a run may still use those tool names, and do not add an in-place edit
 without deciding what happens to grants and approvals given to the old settings.
 
 A `host_cli` provider is the same path for a command the sandbox cannot run, because

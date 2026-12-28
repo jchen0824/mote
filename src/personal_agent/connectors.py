@@ -23,7 +23,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .control import grants
 from .store import approvals, paused_runs, storable_object
@@ -73,6 +73,33 @@ async def listing(engine: AsyncEngine) -> list[dict[str, object]]:
         return [dict(row) for row in rows.mappings()]
 
 
+async def _clear_permissions(connection: AsyncConnection, name: str, tools: list[str]) -> int:
+    """Make sure nothing the operator allowed under these tool names outlives this change.
+
+    Grants and approvals are matched by tool name, not by the server behind it. Holding
+    the workspace lock proves no job is running with other settings, and a paused job
+    that waits on one of these tools blocks the change, because its approval would let
+    the call through to a different server. The grants are revoked; returns how many.
+    """
+    if not await connection.scalar(
+        text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WORKSPACE_LOCK}
+    ):
+        raise ValueError(f"A job is running. Add or remove {name!r} when it is done")
+    waiting = await connection.scalar(
+        select(approvals.c.job_id)
+        .join(paused_runs, paused_runs.c.pause_id == approvals.c.pause_id)
+        .where(approvals.c.tool.in_(tools))
+        .limit(1)
+    )
+    if waiting is not None:
+        raise ValueError(
+            f"Job {waiting} is paused on a call to a tool of {name!r}. Decide the call and "
+            "let the job finish first"
+        )
+    revoked = await connection.execute(delete(grants).where(grants.c.tool.in_(tools)))
+    return revoked.rowcount
+
+
 async def add(
     engine: AsyncEngine, config: Mapping[str, Any], configured: ToolRegistry
 ) -> dict[str, object]:
@@ -85,6 +112,7 @@ async def add(
     name = str(config["id"])
     added = _resolved(name, config)
     merge_registries([configured, await load(engine, enabled=None), added])
+    tools = [spec.name for spec in added.specs]
     async with engine.begin() as connection:
         saved = await connection.execute(
             insert(connectors)
@@ -93,15 +121,13 @@ async def add(
         )
         if saved.rowcount != 1:
             raise ValueError(f"Connector {name!r} already exists")
-        # A provider that left the MOTE_TOOLS file leaves its grants behind. They were
-        # given to that server, so a connector with the same tool names starts with none.
-        tools = [spec.name for spec in added.specs]
-        revoked = await connection.execute(delete(grants).where(grants.c.tool.in_(tools)))
+        # A provider that left the MOTE_TOOLS file leaves its grants and approvals behind.
+        revoked = await _clear_permissions(connection, name, tools)
     return {
         "connector": name,
         "enabled": False,
         "tools": tools,
-        "grants_revoked": revoked.rowcount,
+        "grants_revoked": revoked,
     }
 
 
@@ -118,32 +144,13 @@ async def set_enabled(engine: AsyncEngine, name: str, enabled: bool) -> None:
 async def remove(engine: AsyncEngine, name: str) -> int:
     """Delete a connector and the grants for its tools; return how many it revoked.
 
-    A later connector may reuse the name for another server, so nothing the operator
-    allowed for this one may carry over. Holding the workspace lock proves no job is
-    running with the old settings, and a paused job that waits on one of these tools
-    blocks the removal, because its approval would let the call through to the new server.
+    A later connector may reuse the name for another server, so this is refused while a
+    job may still use the old one. `set_enabled` always works, and stops new jobs.
     """
     tools = [spec.name for spec in (await registry_of(engine, name)).specs]
     async with engine.begin() as connection:
-        if not await connection.scalar(
-            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WORKSPACE_LOCK}
-        ):
-            raise ValueError(
-                f"A job is running. Disable {name!r} now, and remove it when the job is done"
-            )
-        waiting = await connection.scalar(
-            select(approvals.c.job_id)
-            .join(paused_runs, paused_runs.c.pause_id == approvals.c.pause_id)
-            .where(approvals.c.tool.in_(tools))
-            .limit(1)
-        )
-        if waiting is not None:
-            raise ValueError(
-                f"Job {waiting} is paused on a call to {name!r}. Decide the call and let the "
-                "job finish first; `connector disable` stops new jobs from using it"
-            )
+        revoked = await _clear_permissions(connection, name, tools)
         deleted = await connection.execute(delete(connectors).where(connectors.c.name == name))
         if deleted.rowcount != 1:
             raise ValueError(f"Unknown connector {name!r}")
-        revoked = await connection.execute(delete(grants).where(grants.c.tool.in_(tools)))
-        return revoked.rowcount
+        return revoked

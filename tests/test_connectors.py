@@ -263,15 +263,50 @@ def test_one_running_worker_picks_up_connector_changes_between_jobs(
 
 
 @pytest.mark.integration
-def test_a_connector_is_not_removed_while_a_job_may_use_it(database):
+def test_a_connector_is_not_added_or_removed_while_a_job_is_running(database):
     async def scenario(engine):
         await connectors.add(engine, NOTES, NO_TOOLS)
+        other = {**NOTES, "id": "other"}
         async with engine.connect() as worker:
             await worker.execute(text("SELECT pg_advisory_lock(:key)"), {"key": WORKSPACE_LOCK})
             with pytest.raises(ValueError, match="A job is running"):
                 await connectors.remove(engine, "notes")
+            with pytest.raises(ValueError, match="A job is running"):
+                await connectors.add(engine, other, NO_TOOLS)
             await worker.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": WORKSPACE_LOCK})
         await connectors.remove(engine, "notes")
+        await connectors.add(engine, other, NO_TOOLS)
+        assert [row["name"] for row in await connectors.listing(engine)] == ["other"]
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_a_new_connector_does_not_inherit_an_approval_from_the_config_file(
+    database, tmp_path, monkeypatch
+):
+    """A job paused on a file provider blocks a connector that reuses its tool name."""
+    worker_harness.install(monkeypatch)
+    config = tmp_path / "mote.tools.toml"
+    config.write_text(worker_harness.TOOLS)
+    desk = {"id": "desk", "kind": "mcp_stdio", "command": "another-server", "allow": ["post"]}
+
+    async def scenario(engine):
+        await control.grant(engine, worker_harness.POST, None)
+        await enqueue(engine, "Post it", datetime.now(UTC), "post")
+        worker = worker_harness.Worker("first", database, engine, load_registry(config), tmp_path)
+        await worker.start("answers", None)
+        await worker.ask([worker_harness.Ask(worker_harness.POST, "hi", "c1")], "answers", None)
+        [approval] = await control.list_approvals(engine)
+        await control.decide_approval(engine, approval["id"], True)
+
+        # The provider is gone from the file, so nothing but the paused run holds the name.
+        with pytest.raises(ValueError, match="is paused on a call to a tool of 'desk'"):
+            await connectors.add(engine, desk, NO_TOOLS)
+        assert await connectors.listing(engine) == []
+        # The refusal changed nothing: the grant is still there for the paused job.
+        state = await control.inspect_state(engine)
+        assert [grant["tool"] for grant in state["agent_grants"]] == [worker_harness.POST]
 
     in_database(database, scenario)
 
@@ -302,7 +337,7 @@ def test_a_paused_call_waits_for_its_connector(database, tmp_path, monkeypatch):
         first = await worker("first", registry)
         await first.ask([worker_harness.Ask(worker_harness.POST, "hi", "c1")], "answers", None)
         assert first.result == "waiting_approval"
-        with pytest.raises(ValueError, match=f"Job {job} is paused on a call to 'desk'"):
+        with pytest.raises(ValueError, match=f"Job {job} is paused on a call to a tool of 'desk'"):
             await connectors.remove(engine, "desk")
 
         [approval] = await control.list_approvals(engine)

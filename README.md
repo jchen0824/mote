@@ -123,8 +123,9 @@ a tool with no effect needs no grant.
 Enabling a connector grants nothing. Its tools go through the same grants, approvals and
 audit log as every other tool. There is no edit command, because a changed command or
 allow list is a new thing to approve: remove the connector, which revokes its grants, and
-add it again. `remove` is refused while any job is running, and while a paused job waits
-on one of the connector's tools. A paused job whose connector is disabled fails when it
+add it again. `add` and `remove` are refused while any job is running, and while a paused
+job waits on one of the connector's tools. `add` also clears grants that an old provider
+with the same tool names left behind. A paused job whose connector is disabled fails when it
 resumes; enable the connector and `retry` the job.
 
 Only the names of host variables are stored, so put a credential in `env_from_host` and
