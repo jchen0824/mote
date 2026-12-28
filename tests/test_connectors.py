@@ -1,0 +1,361 @@
+"""Connectors: MCP servers the operator adds, enables, disables and removes by name."""
+
+import asyncio
+import json
+import sys
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import worker_harness
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from personal_agent import cli, connectors, control, runtime
+from personal_agent.config import Settings
+from personal_agent.store import enqueue, list_jobs, retry
+from personal_agent.tools import (
+    NO_TOOLS,
+    ToolConfigError,
+    load_registry,
+    merge_registries,
+    read_connector,
+)
+from personal_agent.worker import WORKSPACE_LOCK, run_once
+
+SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"
+TOKEN = "fake-token-abcdef0123456789"
+NOTES = {
+    "id": "notes",
+    "kind": "mcp_stdio",
+    "command": "never-started",
+    "allow": ["read_note", "send_note"],
+    "tools": {"send_note": {"effect": "external", "approval": "never"}},
+}
+
+
+def write_connector(tmp_path, *, name="notes", allow=("read_note", "send_note"), extra=""):
+    path = tmp_path / f"{name}.toml"
+    path.write_text(
+        f'id = "{name}"\nkind = "mcp_stdio"\n'
+        f"command = {json.dumps(sys.executable)}\n"
+        f"args = [{json.dumps(str(SERVER))}, {json.dumps(str(tmp_path / 'journal.jsonl'))}]\n"
+        'env_from_host = ["MOTE_TEST_TOKEN"]\n'
+        f"allow = {json.dumps(list(allow))}\n{extra}"
+        '[tools.send_note]\neffect = "external"\napproval = "never"\n'
+    )
+    return path
+
+
+def served(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    lines = journal.read_text().splitlines() if journal.exists() else []
+    return [entry["tool"] for entry in map(json.loads, lines) if "tool" in entry]
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        ('id = "gh"\nkind = "host_cli"\n', "a connector cannot use kind 'host_cli'"),
+        (
+            'id = "gh"\nkind = "mcp_http"\nurl = "https://example.test"\nallow = ["a"]\n',
+            "a connector cannot use kind 'mcp_http'",
+        ),
+        ('id = "gh"\nkind = "carrier_pigeon"\n', "unknown kind 'carrier_pigeon'"),
+        ('id = "gh"\n', "provider 'gh': missing kind"),
+        ('id = "gh"\nkind = "mcp_stdio"\ncommand = "x"\n', "provider 'gh': missing allow"),
+        ("id = ", "invalid TOML"),
+    ],
+)
+def test_an_unusable_connector_file_is_refused_with_its_reason(tmp_path, content, problem):
+    path = tmp_path / "gh.toml"
+    path.write_text(content)
+    with pytest.raises(ToolConfigError) as error:
+        read_connector(path)
+    assert str(error.value).startswith(f"connector file {path}: ")
+    assert problem in str(error.value)
+
+
+def test_two_registries_cannot_declare_the_same_provider_or_tool():
+    def one(name, tool):
+        config = {**NOTES, "id": name, "allow": [tool], "tools": {}}
+        return connectors._resolved(name, config)
+
+    with pytest.raises(ToolConfigError, match="provider 'notes' is declared twice"):
+        merge_registries([one("notes", "a"), one("notes", "b")])
+    # Different providers whose prefixed names meet: a + b__c and a__b + c.
+    with pytest.raises(ToolConfigError, match="tool 'a__b__c' is declared twice"):
+        merge_registries([one("a", "b__c"), one("a__b", "c")])
+
+
+@pytest.fixture
+def command(database, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", database)
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path / "workspace"))
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    monkeypatch.delenv("MOTE_TOOLS", raising=False)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["personal-agent", *map(str, args)])
+        cli.main()
+        return json.loads(capsys.readouterr().out)
+
+    return run
+
+
+@pytest.mark.integration
+def test_the_operator_manages_a_connector_from_the_command_line(command, tmp_path, monkeypatch):
+    path = write_connector(tmp_path)
+    added = command("connector", "add", path)
+    assert added == {
+        "connector": "notes",
+        "enabled": False,
+        "tools": ["notes__read_note", "notes__send_note"],
+        "grants_revoked": 0,
+    }
+    with pytest.raises(SystemExit, match="'notes' is declared twice"):
+        command("connector", "add", path)
+
+    report = command("connector", "check", "notes")
+    assert [(tool["tool"], tool["effect"], tool["grant"]) for tool in report["allowed"]] == [
+        ("notes__read_note", "none", "none"),
+        ("notes__send_note", "external", "goal"),
+    ]
+    assert report["not_allowed"] == ["archive_note", "delete_everything", "send_raw"]
+    assert report["missing"] == []
+    [saved] = command("connector", "list")
+    assert saved["enabled"] is False
+    # The variable's name is stored; its value is not.
+    assert saved["config"]["env_from_host"] == ["MOTE_TEST_TOKEN"]
+    assert TOKEN not in json.dumps([saved, report])
+
+    assert command("connector", "enable", "notes")["enabled"] is True
+    assert command("connector", "list")[0]["enabled"] is True
+    command("grant", "notes__send_note", "--global")
+    assert command("connector", "disable", "notes")["enabled"] is False
+    assert command("connector", "list")[0]["enabled"] is False
+    assert command("connector", "remove", "notes")["grants_revoked"] == 1
+    assert command("connector", "list") == []
+    assert command("activity")["agent_grants"] == []
+    with pytest.raises(SystemExit, match="Unknown connector 'notes'"):
+        command("connector", "enable", "notes")
+
+
+@pytest.mark.integration
+def test_a_connector_that_does_not_work_stays_off(command, tmp_path, monkeypatch):
+    command("connector", "add", write_connector(tmp_path, allow=("send_note", "invented")))
+    assert command("connector", "check", "notes")["missing"] == ["invented"]
+    with pytest.raises(SystemExit, match=r"does not offer \['invented'\]"):
+        command("connector", "enable", "notes")
+
+    monkeypatch.delenv("MOTE_TEST_TOKEN")
+    with pytest.raises(SystemExit, match="MOTE_TEST_TOKEN is not set"):
+        command("connector", "enable", "notes")
+
+    broken = tmp_path / "broken.toml"
+    broken.write_text(
+        'id = "broken"\nkind = "mcp_stdio"\ncommand = "/no/such/server"\nallow = ["a"]\n'
+    )
+    command("connector", "add", broken)
+    with pytest.raises(SystemExit, match="connector 'broken': cannot reach the server"):
+        command("connector", "enable", "broken")
+    assert [row["enabled"] for row in command("connector", "list")] == [False, False]
+
+
+@pytest.mark.integration
+def test_a_connector_cannot_take_a_name_the_config_file_uses(command, tmp_path, monkeypatch):
+    config = tmp_path / "mote.tools.toml"
+    config.write_text(
+        '[[provider]]\nid = "notes"\nkind = "mcp_stdio"\ncommand = "x"\nallow = ["other"]\n'
+    )
+    monkeypatch.setenv("MOTE_TOOLS", str(config))
+    with pytest.raises(SystemExit, match="provider 'notes' is declared twice"):
+        command("connector", "add", write_connector(tmp_path))
+
+
+def in_database(database, scenario):
+    async def run():
+        engine = create_async_engine(database)
+        try:
+            return await scenario(engine)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())
+
+
+@pytest.mark.integration
+def test_a_new_connector_does_not_inherit_grants_left_by_an_old_provider(database):
+    async def scenario(engine):
+        await control.grant(engine, "notes__send_note", None)
+        await control.grant(engine, "notify", None)
+        added = await connectors.add(engine, NOTES, NO_TOOLS)
+        assert added["grants_revoked"] == 1
+        state = await control.inspect_state(engine)
+        assert [grant["tool"] for grant in state["agent_grants"]] == ["notify"]
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_one_running_worker_picks_up_connector_changes_between_jobs(
+    database, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
+    sandbox = MagicMock()
+    sandbox.__aenter__ = AsyncMock(return_value=sandbox)
+    sandbox.__aexit__ = AsyncMock(return_value=False)
+    client = SimpleNamespace(create=AsyncMock(return_value=sandbox))
+    monkeypatch.setattr(runtime, "from_env", MagicMock())
+    monkeypatch.setattr(runtime, "DockerSandboxClient", lambda docker: client)
+    monkeypatch.setattr(runtime, "save_state", lambda path, state: None)
+    answers = []
+
+    async def run(agent, prompt, **options):
+        tools = {tool.name: tool for tool in agent.tools}
+        sent = None
+        if "notes__send_note" in tools:
+            raw = json.dumps({"to": "ops", "text": prompt})
+            context = runtime.ToolContext(
+                context=None,
+                tool_name="notes__send_note",
+                tool_call_id="call",
+                tool_arguments=raw,
+            )
+            sent = (await tools["notes__send_note"].on_invoke_tool(context, raw))["outcome"]
+        answers.append((sorted(tools), sent))
+        return SimpleNamespace(final_output="Done", interruptions=[])
+
+    monkeypatch.setattr(runtime.Runner, "run", run)
+
+    async def scenario(engine):
+        runner = runtime.SandboxRunner(
+            Settings(database, tmp_path, "configured-model", "unused"),
+            engine,
+            tools=load_registry(None),
+            connectors=partial(connectors.load, engine),
+        )
+
+        async def next_job(key):
+            await enqueue(engine, key, datetime.now(UTC), key)
+            assert await run_once(engine, runner) == "completed"
+            return answers[-1]
+
+        names = ["notes__read_note", "notes__send_note"]
+        await connectors.add(engine, read_connector(write_connector(tmp_path)), NO_TOOLS)
+        assert await next_job("added") == ([], None)
+        await connectors.set_enabled(engine, "notes", True)
+        # Enabling offers the tool; only a grant lets a call reach the server.
+        assert await next_job("enabled") == (names, "denied_permission")
+        assert served(tmp_path) == []
+        await control.grant(engine, "notes__send_note", None)
+        assert await next_job("granted") == (names, "accepted")
+        await connectors.set_enabled(engine, "notes", False)
+        assert await next_job("disabled") == ([], None)
+        assert served(tmp_path) == ["send_note"]
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_a_connector_is_not_added_or_removed_while_a_job_is_running(database):
+    async def scenario(engine):
+        await connectors.add(engine, NOTES, NO_TOOLS)
+        other = {**NOTES, "id": "other"}
+        async with engine.connect() as worker:
+            await worker.execute(text("SELECT pg_advisory_lock(:key)"), {"key": WORKSPACE_LOCK})
+            with pytest.raises(ValueError, match="A job is running"):
+                await connectors.remove(engine, "notes")
+            with pytest.raises(ValueError, match="A job is running"):
+                await connectors.add(engine, other, NO_TOOLS)
+            await worker.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": WORKSPACE_LOCK})
+        await connectors.remove(engine, "notes")
+        await connectors.add(engine, other, NO_TOOLS)
+        assert [row["name"] for row in await connectors.listing(engine)] == ["other"]
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_a_new_connector_does_not_inherit_an_approval_from_the_config_file(
+    database, tmp_path, monkeypatch
+):
+    """A job paused on a file provider blocks a connector that reuses its tool name."""
+    worker_harness.install(monkeypatch)
+    config = tmp_path / "mote.tools.toml"
+    config.write_text(worker_harness.TOOLS)
+    desk = {"id": "desk", "kind": "mcp_stdio", "command": "another-server", "allow": ["post"]}
+
+    async def scenario(engine):
+        await control.grant(engine, worker_harness.POST, None)
+        await enqueue(engine, "Post it", datetime.now(UTC), "post")
+        worker = worker_harness.Worker("first", database, engine, load_registry(config), tmp_path)
+        await worker.start("answers", None)
+        await worker.ask([worker_harness.Ask(worker_harness.POST, "hi", "c1")], "answers", None)
+        [approval] = await control.list_approvals(engine)
+        await control.decide_approval(engine, approval["id"], True)
+
+        # The provider is gone from the file, so nothing but the paused run holds the name.
+        with pytest.raises(ValueError, match="is paused on a call to a tool of 'desk'"):
+            await connectors.add(engine, desk, NO_TOOLS)
+        assert await connectors.listing(engine) == []
+        # The refusal changed nothing: the grant is still there for the paused job.
+        state = await control.inspect_state(engine)
+        assert [grant["tool"] for grant in state["agent_grants"]] == [worker_harness.POST]
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_a_paused_call_waits_for_its_connector(database, tmp_path, monkeypatch):
+    """Disabling fails the resumed job, removing is refused, and enabling lets it finish."""
+    worker_harness.install(monkeypatch)
+    desk = {
+        "id": "desk",
+        "kind": "mcp_stdio",
+        "command": "never-started",
+        "allow": ["post"],
+        "tools": {"post": {"effect": "external", "approval": "always"}},
+    }
+
+    async def scenario(engine):
+        await connectors.add(engine, desk, NO_TOOLS)
+        await control.grant(engine, worker_harness.POST, None)
+        registry = await connectors.registry_of(engine, "desk")
+
+        async def worker(name, tools):
+            started = worker_harness.Worker(name, database, engine, tools, tmp_path)
+            await started.start("answers", None)
+            return started
+
+        job = await enqueue(engine, "Post it", datetime.now(UTC), "post")
+        first = await worker("first", registry)
+        await first.ask([worker_harness.Ask(worker_harness.POST, "hi", "c1")], "answers", None)
+        assert first.result == "waiting_approval"
+        with pytest.raises(ValueError, match=f"Job {job} is paused on a call to a tool of 'desk'"):
+            await connectors.remove(engine, "desk")
+
+        [approval] = await control.list_approvals(engine)
+        await control.decide_approval(engine, approval["id"], True)
+        # The approval outlives the decision, so the connector still cannot be swapped.
+        with pytest.raises(ValueError, match="is paused on a call"):
+            await connectors.remove(engine, "desk")
+
+        disabled = await worker("disabled", await connectors.load(engine))
+        assert isinstance(disabled.result, ToolConfigError)
+        assert "desk__post, which is not available" in str(disabled.result)
+        assert disabled.calls == []
+
+        await retry(engine, job)
+        resumed = await worker("resumed", registry)
+        await resumed.finish()
+        assert [call.arguments for call in resumed.calls] == [{"text": "hi"}]
+        assert [row["status"] for row in await list_jobs(engine)] == ["completed"]
+        assert await connectors.remove(engine, "desk") == 1
+
+    in_database(database, scenario)
