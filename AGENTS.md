@@ -12,10 +12,10 @@ workspace and learned memory. See [research direction](docs/research.md).
 
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
-executor, allow-listed stdio MCP tools, which the operator can manage as connectors, and
+executor, allow-listed MCP tools from local and remote servers, which the operator can manage as connectors, and
 host CLI commands run by that same executor, operator approval pauses that resume after a
 worker restart, synthetic episode fixtures, a preference-memory experiment, and a local
-HUD adapter. Hosted HUD execution, a web UI, remote MCP servers, and multi-user execution are planned. Do not describe this
+HUD adapter. Hosted HUD execution, a web UI, MCP sign-in, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
 
@@ -197,7 +197,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.
 - `runtime.py`: Agents SDK, typed event tools, MCP connections, host commands, and
   Docker integration.
-  The host connects each `mcp_stdio` server for the length of one job and exposes one
+  The host connects each MCP server, local (`mcp_stdio`) or remote (`mcp_http`), for the
+  length of one job and exposes one
   proxy tool per allow-listed MCP tool, so every MCP call goes through `invoke_tool`
   instead of the SDK's direct `mcp_servers` path. A `host_cli` provider becomes one
   tool that takes a list of arguments and goes through `invoke_tool` the same way;
@@ -205,6 +206,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
+  A remote server receives only the bearer token named in `token_from_host`, and one that
+  is down or drops a tool costs a job those tools without failing it.
   With `on_answer` set, as `personal-agent work` does, the runner hands over the answer
   before memory generation and `store.record_answer` completes the job; the worker holds
   the workspace lock until memory and the snapshot are saved. Evaluations leave it unset

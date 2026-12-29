@@ -31,16 +31,21 @@ Changing a tool's name, description, or schema changes what the model sees, so u
 the golden snapshot in `tests/test_tools.py` deliberately.
 
 An MCP tool is not an exception to that path. `runtime.mcp_tools` connects each
-configured stdio server for one job and builds one proxy tool per allow-listed name;
+configured server, local or remote, for one job and builds one proxy tool per allow-listed name;
 the proxy calls `control.invoke_tool` with an executor, so the grant, dedupe and audit
 rules are unchanged, and the SDK's own `mcp_servers` path stays unused. A server's
 tool descriptions and schemas are data from the server, and anything raised while a
 server is connected arrives wrapped in an exception group. Keep host variables named
-in `env_from_host` inside the server process: never in the sandbox, the registry, a
+in `env_from_host` inside the server process, and the token named in `token_from_host`
+between the host and that server's origin: never in the sandbox, the registry, a
 tool schema, an effect row or a log line. An external call that committed is
 suppressed on a rerun by the stored effect result; one that did not is repeated.
 
-A connector is the same `mcp_stdio` provider stored in `agent_connectors` instead of the
+A remote server fails for reasons the operator cannot fix, so losing one, or one of its
+tools, must cost a job those tools and not stop the worker. A local server that cannot
+start is a configuration error and still fails the job.
+
+A connector is the same MCP provider stored in `agent_connectors` instead of the
 file. `runtime.SandboxRunner` calls its `connectors` loader once per job, so keep that read
 inside the job. A connector's name identifies one server: keep `add` and `remove` revoking
 its grants and refusing while a run may still use those tool names, and do not add an in-place edit

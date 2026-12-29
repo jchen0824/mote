@@ -6,8 +6,16 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, NoReturn
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 Effect = Literal["none", "local", "external"]
 Approval = Literal["never", "always"]
@@ -19,8 +27,10 @@ BuiltinName = Literal["read_goal", "save_brief", "notify"]
 # OpenAI rejects dots in tool names, so resolved names stay within this pattern.
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 KINDS: tuple[str, ...] = ("builtin", "mcp_stdio", "mcp_http", "host_cli")
-# Kinds a connector may use; add mcp_http here once the runtime can reach one.
-CONNECTOR_KINDS: tuple[str, ...] = ("mcp_stdio",)
+# Kinds a connector may use. Built-in tools and host commands stay in the MOTE_TOOLS file.
+CONNECTOR_KINDS: tuple[str, ...] = ("mcp_stdio", "mcp_http")
+# The only hosts a server may be reached on without TLS: nothing leaves this machine.
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
 class ToolConfigError(ValueError):
@@ -68,7 +78,6 @@ class BuiltinProvider(Strict):
 
 class McpProvider(Strict):
     id: str
-    env_from_host: list[str] = []
     # An explicit allow list keeps a server from widening the agent's reach on its own.
     allow: list[str] = Field(min_length=1)
     default_effect: Effect = "none"
@@ -86,11 +95,27 @@ class McpStdioProvider(McpProvider):
     kind: Literal["mcp_stdio"]
     command: str
     args: list[str] = []
+    env_from_host: list[str] = []
 
 
 class McpHttpProvider(McpProvider):
     kind: Literal["mcp_http"]
     url: str
+    # The host variable that holds the server's bearer token, never the token itself.
+    token_from_host: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def url_is_safe_to_send_a_token_to(cls, url: str) -> str:
+        # The messages leave the URL out, because a refused one may hold a password.
+        parts = urlsplit(url)
+        if not parts.hostname or parts.scheme not in ("https", "http"):
+            raise ValueError("must be an https:// address")
+        if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
+            raise ValueError("must use https, except on this machine")
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("must not contain a user name or password; use token_from_host")
+        return url
 
 
 class HostCliProvider(Strict):
@@ -117,24 +142,36 @@ class ToolConfig(Strict):
     provider: list[Provider] = []
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class McpServer:
-    """How the host reaches one MCP server, and which of its tools it may expose.
+    """One MCP server and which of its tools the host may expose.
 
-    Config data only: the host starts the process and holds the connection, and
-    `env_from_host` names the variables it passes, never their values. `pinned` holds
+    Config data only: the host holds the connection, and `host_variables` names the
+    variables a server needs, never their values. `pinned` holds
     the definition of each allowed tool as the operator last accepted it, and a tool
     whose definition differs is withheld. None, for a server in the MOTE_TOOLS file,
     pins nothing.
     """
 
     provider: str
-    kind: Kind
-    command: str
-    args: tuple[str, ...]
-    env_from_host: tuple[str, ...]
     allow: tuple[str, ...]
+    host_variables: tuple[str, ...] = ()
     pinned: Mapping[str, str] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class StdioServer(McpServer):
+    """A server the host starts as a process, with `host_variables` in its environment."""
+
+    command: str
+    args: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class HttpServer(McpServer):
+    """A remote server. Its one host variable, if any, holds the bearer token."""
+
+    url: str
 
 
 @dataclass(frozen=True)
@@ -285,13 +322,22 @@ def _resolve(source: str, config: ToolConfig) -> ToolRegistry:
         else:
             if isinstance(provider, McpStdioProvider):
                 servers.append(
-                    McpServer(
+                    StdioServer(
                         provider=provider.id,
-                        kind=provider.kind,
+                        allow=tuple(provider.allow),
+                        host_variables=tuple(provider.env_from_host),
                         command=provider.command,
                         args=tuple(provider.args),
-                        env_from_host=tuple(provider.env_from_host),
+                    )
+                )
+            else:
+                token = provider.token_from_host
+                servers.append(
+                    HttpServer(
+                        provider=provider.id,
                         allow=tuple(provider.allow),
+                        host_variables=(token,) if token is not None else (),
+                        url=provider.url,
                     )
                 )
             for name in provider.allow:
@@ -350,7 +396,7 @@ def connector_registry(config: Mapping[str, Any], source: str) -> ToolRegistry:
 
     Its fields and rules are those of a `[[provider]]` entry, so a connector cannot
     declare anything a config file could not. Built-in tools and host commands stay in
-    the file, and a kind the host cannot run is refused here instead of failing a job.
+    the file.
     """
     kind = config.get("kind")
     if kind in KINDS and kind not in CONNECTOR_KINDS:

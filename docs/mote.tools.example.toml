@@ -1,6 +1,4 @@
 # Example tool registry. Point MOTE_TOOLS at a copy of this file to use it.
-# builtin, mcp_stdio and host_cli providers run. mcp_http validates here, so its
-# policy can be reviewed, but a worker configured with one fails at startup.
 
 # The three host-built tools. This provider alone matches the default with no config.
 [[provider]]
@@ -44,6 +42,17 @@ dedupe = "arguments"
 # Setting approval = "always" on a tool instead pauses the job before each call. The
 # call reaches the server only after `personal-agent approve` for those exact
 # arguments; `personal-agent deny` records denied_by_operator and nothing leaves.
+
+# A remote MCP server. The host connects to it for the length of a job, and its tools go
+# through the same allow list, grants, approvals and audit log as a local server's.
+[[provider]]
+id = "notes"
+kind = "mcp_http"
+# https only, except on this machine. The URL is listed as written: keep keys out of it.
+url = "https://notes.example.com/mcp"
+# The host variable that holds the bearer token. Leave it out if the server needs none.
+token_from_host = "NOTES_TOKEN"
+allow = ["read_note"]
 
 # A command on the host, for a CLI that needs the network or a credential and so
 # cannot run in the sandbox, whose network is off. The provider id is the tool name,

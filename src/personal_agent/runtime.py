@@ -49,6 +49,7 @@ from agents.sandbox.sandboxes.docker import (
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
+from mcp.client.oauth import BearerAuth
 from mcp.types import Tool as McpTool
 from openai.types.responses.response_prompt_param import ResponsePromptParam
 from pydantic import BaseModel
@@ -62,7 +63,9 @@ from .store import paused_run
 from .tools import (
     NO_TOOLS,
     HostCommand,
+    HttpServer,
     McpServer,
+    StdioServer,
     ToolConfigError,
     ToolRegistry,
     ToolSpec,
@@ -72,8 +75,6 @@ from .tools import (
 
 logger = logging.getLogger(__name__)
 
-# Kinds the host can actually run. mcp_http still fails at startup.
-SUPPORTED_KINDS = ("builtin", "mcp_stdio", "host_cli")
 # A server could page its listing; read every page before checking the allow list.
 MAX_TOOL_PAGES = 20
 # A hung server must not hold the goal row lock for ever; a timeout fails the call.
@@ -160,20 +161,32 @@ async def mcp_tools(registry: ToolRegistry) -> AsyncIterator[dict[str, RemoteToo
         raise unwrap_group(group) from None
 
 
+def mcp_client(server: McpServer) -> Client:
+    """Prepare the connection to one MCP server, local or remote, without opening it."""
+    variables = host_env(server.provider, server.host_variables)
+    if isinstance(server, StdioServer):
+        process = StdioServerParameters(
+            command=server.command, args=list(server.args), env=variables
+        )
+        return Client(process, read_timeout_seconds=MCP_TIMEOUT_S)
+    if isinstance(server, HttpServer):
+        # The SDK follows a redirect only within the URL's origin, so the token cannot be
+        # sent to another host. A network error fails one call instead of the whole job.
+        [token] = variables.values() or [None]
+        return Client(
+            server.url,
+            auth=BearerAuth(token) if token is not None else None,
+            read_timeout_seconds=MCP_TIMEOUT_S,
+            keep_open_on_network_error=True,
+        )
+    raise TypeError(f"Unknown MCP server type {type(server).__name__}")
+
+
 async def connect_server(
     stack: AsyncExitStack, server: McpServer
 ) -> tuple[Client, dict[str, McpTool]]:
-    """Start one MCP server and list every tool it offers, allowed or not."""
-    client = await stack.enter_async_context(
-        Client(
-            StdioServerParameters(
-                command=server.command,
-                args=list(server.args),
-                env=host_env(server.provider, server.env_from_host),
-            ),
-            read_timeout_seconds=MCP_TIMEOUT_S,
-        )
-    )
+    """Connect to one MCP server and list every tool it offers, allowed or not."""
+    client = await stack.enter_async_context(mcp_client(server))
     offered: dict[str, McpTool] = {}
     cursor = None
     for _ in range(MAX_TOOL_PAGES):
@@ -205,7 +218,7 @@ def tool_definition(tool: McpTool) -> str:
 async def check_connector(
     registry: ToolRegistry,
 ) -> tuple[dict[str, object], dict[str, str]]:
-    """Start one connector's server, compare its tools with the settings, and stop it.
+    """Connect to one connector's server, compare its tools with the settings, and leave.
 
     The report is for the operator: which tools the agent would get and under what
     policy, which it would not, and which allowed names the server does not have.
@@ -267,23 +280,45 @@ async def check_connector(
 
 
 async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict[str, RemoteTool]:
-    """Start each configured MCP server and keep only its allow-listed tools.
+    """Connect to each configured MCP server and keep only its allow-listed tools.
 
     The stack owns every connection, so leaving the caller's `async with` closes the
     server processes. A tool named in `allow` that the server does not offer is a
     configuration error, not a silently missing tool. A tool whose definition is not the
     one the operator accepted is withheld and the job goes on without it, so a server
     cannot reword a granted tool, or stop the worker by doing so.
+
+    A remote server is out of the operator's hands, so one that cannot be reached, refuses
+    the token or drops a tool costs the job those tools and nothing more.
     """
     remote: dict[str, RemoteTool] = {}
     for server in registry.servers:
-        client, offered = await connect_server(stack, server)
+        is_remote = isinstance(server, HttpServer)
+        try:
+            client, offered = await connect_server(stack, server)
+        except ToolConfigError:
+            raise
+        except Exception as error:
+            if not is_remote:
+                raise
+            logger.warning(
+                "Withheld every tool of %s: cannot reach the server (%s)",
+                server.provider,
+                type(unwrap_group(error)).__name__,
+            )
+            continue
         missing = sorted(set(server.allow) - set(offered))
-        if missing:
+        if missing and is_remote:
+            logger.warning(
+                "Withheld %s of %s: the server does not offer them", missing, server.provider
+            )
+        elif missing:
             raise ToolConfigError(
                 f"provider {server.provider!r}: the server does not offer {missing}"
             )
         for name in server.allow:
+            if name not in offered:
+                continue
             tool = offered[name]
             if server.pinned is not None and server.pinned.get(name) != tool_definition(tool):
                 logger.warning(
@@ -386,13 +421,9 @@ class SandboxRunner:
         workspace: bool = True,
         connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
     ):
-        # A provider the host cannot run, or a named host variable it cannot read,
-        # fails the worker at startup instead of mid-job.
-        unsupported = [spec.kind for spec in tools.specs if spec.kind not in SUPPORTED_KINDS]
-        if unsupported:
-            raise ToolConfigError(f"{unsupported[0]} providers are not supported yet")
+        # A named host variable the host cannot read fails the worker at startup, not mid-job.
         for server in tools.servers:
-            host_env(server.provider, server.env_from_host)
+            host_env(server.provider, server.host_variables)
         for command in tools.commands:
             host_env(command.provider, command.env_from_host)
         self.settings = settings
