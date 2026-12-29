@@ -1,12 +1,15 @@
-"""Compare HUD's stock agent and Mote on one SheetBench task, scored by HUD's grader."""
+"""Compare HUD's stock agent and Mote on spreadsheet tasks, scored by each benchmark's grader."""
 
 import argparse
 import asyncio
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
+from itertools import product
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -38,16 +41,33 @@ def positive_count(value: str) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description="Compare HUD's agent and Mote on one HUD task")
+    result = argparse.ArgumentParser(description="Compare HUD's agent and Mote on sheet tasks")
     what = result.add_mutually_exclusive_group(required=True)
-    what.add_argument("--list-tasks", action="store_true", help="print the taskset's task slugs")
-    what.add_argument("--task", help="the slug of one HUD task")
+    what.add_argument("--list-tasks", action="store_true", help="print the task slugs or ids")
+    what.add_argument("--task", nargs="+", metavar="ID", help="HUD task slugs, or dataset task ids")
+    what.add_argument(
+        "--sample",
+        type=positive_count,
+        metavar="N",
+        help="N random SpreadsheetBench tasks that the benchmark's scorer can score here",
+    )
     what.add_argument(
         "--stand-in",
         action="store_true",
         help="use a tiny local sheet instead of HUD, to check both arms and the model route",
     )
     result.add_argument("--taskset", default="SheetBench-50", help="HUD taskset name or id")
+    result.add_argument(
+        "--spreadsheetbench",
+        type=Path,
+        metavar="DIR",
+        help="run SpreadsheetBench locally from this folder, which holds dataset.json",
+    )
+    result.add_argument(
+        "--scorer", type=Path, metavar="DIR", help="SpreadsheetBench's own evaluation folder"
+    )
+    result.add_argument("--image", default="mote-spreadsheetbench", help="SpreadsheetBench image")
+    result.add_argument("--seed", type=int, default=0, help="picks the --sample tasks")
     result.add_argument("--arm", choices=("both", "hud", "mote"), default="both")
     result.add_argument("--attempts", type=positive_count, default=1, help="attempts per arm")
     result.add_argument("--model", default="tencent/hy4-flash")
@@ -75,7 +95,12 @@ def parser() -> argparse.ArgumentParser:
 
 async def execute(args: argparse.Namespace) -> int:
     load_dotenv()
-    if not args.stand_in and not os.getenv("HUD_API_KEY"):
+    local = args.spreadsheetbench is not None
+    if local and (args.stand_in or not args.scorer):
+        raise ValueError("--spreadsheetbench needs --scorer, and does not go with --stand-in")
+    if args.sample and not local:
+        raise ValueError("--sample needs --spreadsheetbench")
+    if not local and not args.stand_in and not os.getenv("HUD_API_KEY"):
         raise ValueError("Set HUD_API_KEY: HUD hosts the taskset and its browser")
     directory = args.output_dir.resolve() / str(uuid4())
     # HUD reads its settings on import, so its uploads are switched off first.
@@ -83,9 +108,16 @@ async def execute(args: argparse.Namespace) -> int:
     from hud import Taskset
     from hud.runtime import HUDRuntime, LocalRuntime
 
+    from .spreadsheetbench import load_bench, sample, spreadsheet_task
+
+    bench = load_bench(args.spreadsheetbench, args.scorer, args.image) if local else None
     if args.list_tasks:
-        for slug, _ in (await asyncio.to_thread(Taskset.from_api, args.taskset)).items():
-            print(slug)
+        if bench is not None:
+            names = list(bench.rows)
+        else:
+            hosted = await asyncio.to_thread(Taskset.from_api, args.taskset)
+            names = [slug for slug, _ in hosted.items()]
+        print("\n".join(names))
         return 0
 
     from openai import AsyncOpenAI
@@ -100,19 +132,29 @@ async def execute(args: argparse.Namespace) -> int:
     # Both arms and every attempt draw on one budget.
     budget = Budget(args.max_cost_usd)
     arms = ARMS if args.arm == "both" else (args.arm,)
+    # Each task with the function that builds it, given the attempt's folder.
+    plan: list[tuple[str, Callable[[Path], Any]]] = []
+    skipped: list[str] = []
+    if bench is not None:
+        if args.sample:
+            rows, skipped = await sample(bench, args.sample, args.seed)
+        else:
+            rows = [bench.rows[task_id] for task_id in args.task]
+        plan = [(row.id, partial(spreadsheet_task, bench, row)) for row in rows]
+    elif args.stand_in:
+        plan = [("stand-in", lambda folder: stand_in_task())]
+    else:
+        taskset = await asyncio.to_thread(Taskset.from_api, args.taskset)
+        plan = [(slug, partial(same_task, taskset[slug])) for slug in args.task]
     engine = create_async_engine(evaluation_url()) if "mote" in arms else None
-    pinned = (
-        None
-        if args.stand_in
-        else (await asyncio.to_thread(Taskset.from_api, args.taskset))[args.task]
-    )
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / "report.json"
     attempts: list[dict[str, Any]] = []
     report: dict[str, Any] = {
         "status": "running",
         "provenance": provenance(),
-        "taskset": "stand-in" if pinned is None else args.taskset,
+        "taskset": taskset_name(args),
+        "spreadsheetbench": spreadsheetbench_report(args, bench, skipped),
         "model": args.model,
         "base_url": args.base_url,
         "api": args.api,
@@ -129,50 +171,52 @@ async def execute(args: argparse.Namespace) -> int:
             await schema.migrate(engine)
             await require_idle(engine)
         async with AsyncOpenAI(api_key=key, base_url=args.base_url) as client:
-            for number in range(1, args.attempts + 1):
-                for arm in arms:
-                    task = stand_in_task() if pinned is None else pinned
-                    # Task arguments can hold the grader's inputs: keep a hash, not the values.
-                    row = json.dumps(
-                        task.model_dump(mode="json", exclude_none=True), sort_keys=True
-                    )
-                    report["task"] = {
-                        "slug": task.slug,
+            runs = product(plan, range(1, args.attempts + 1), arms)
+            for index, ((task_id, build), number, arm) in enumerate(runs, 1):
+                if budget.exhausted:
+                    # A refused attempt says nothing about the agent, so none is started.
+                    report["status"] = "stopped_at_cap"
+                    break
+                folder = directory / f"{index:03d}-{arm}"
+                folder.mkdir(mode=0o700)
+                task = build(folder)
+                print(f"Starting {arm} attempt {number} on {task_id}", flush=True)
+                meter = UsageMeter(price, budget)
+                agent = build_agent(args, arm, client, meter, engine, folder)
+                runtime = (
+                    HUDRuntime() if task.environment is None else LocalRuntime(task.environment)
+                )
+                job = await task.run(agent, runtime=runtime)
+                [trace] = job.traces
+                usage = meter.summary()
+                attempts.append(
+                    {
+                        "task": task_id,
                         "environment": task.env,
-                        "sha256": hashlib.sha256(row.encode()).hexdigest(),
+                        "task_sha256": task_hash(task),
+                        "arm": arm,
+                        "attempt": number,
+                        # A grade that errored is a missing score, not a zero.
+                        "score": None if trace.grade.is_error else trace.reward,
+                        "status": trace.status,
+                        "stop_reason": trace.stop_reason,
+                        "error": trace.error,
+                        "agent_seconds": round(agent.seconds, 1),
+                        "turns": usage["model_calls"],
+                        "model_usage": usage,
+                        "trace_id": trace.trace_id,
+                        "folder": folder.name,
                     }
-                    save_report(path, report)
-                    print(f"Starting {arm} attempt {number}", flush=True)
-                    meter = UsageMeter(price, budget)
-                    folder = directory / f"{arm}-{number}"
-                    folder.mkdir(mode=0o700)
-                    agent = build_agent(args, arm, client, meter, engine, folder)
-                    runtime = (
-                        HUDRuntime() if task.environment is None else LocalRuntime(task.environment)
-                    )
-                    job = await task.run(agent, runtime=runtime)
-                    [trace] = job.traces
-                    usage = meter.summary()
-                    attempts.append(
-                        {
-                            "arm": arm,
-                            "attempt": number,
-                            # A grade that errored is a missing score, not a zero.
-                            "score": None if trace.grade.is_error else trace.reward,
-                            "status": trace.status,
-                            "stop_reason": trace.stop_reason,
-                            "error": trace.error,
-                            "agent_seconds": round(agent.seconds, 1),
-                            "turns": usage["model_calls"],
-                            "model_usage": usage,
-                            "trace_id": trace.trace_id,
-                        }
-                    )
-                    save_report(path, report)
-                    print(summary_line(attempts[-1]), flush=True)
+                )
+                save_report(path, report)
+                print(summary_line(attempts[-1]), flush=True)
         report["arms"] = {arm: arm_summary(attempts, arm) for arm in arms}
-        report["status"] = "completed"
-        return int(any(a["score"] is None or a["status"] != "completed" for a in attempts))
+        if report["status"] == "running":
+            report["status"] = "completed"
+        unfinished = report["status"] != "completed"
+        return int(
+            unfinished or any(a["score"] is None or a["status"] != "completed" for a in attempts)
+        )
     finally:
         if report["status"] == "running":
             report["status"] = "failed"
@@ -180,6 +224,36 @@ async def execute(args: argparse.Namespace) -> int:
         if engine is not None:
             await engine.dispose()
         print(f"Report: {path}")
+
+
+def same_task(task: Any, folder: Path) -> Any:
+    return task
+
+
+def task_hash(task: Any) -> str:
+    """Task arguments can hold the grader's inputs: keep a hash, not the values."""
+    row = json.dumps(task.model_dump(mode="json", exclude_none=True), sort_keys=True)
+    return hashlib.sha256(row.encode()).hexdigest()
+
+
+def taskset_name(args: argparse.Namespace) -> str:
+    if args.spreadsheetbench is not None:
+        return "SpreadsheetBench Verified"
+    return "stand-in" if args.stand_in else str(args.taskset)
+
+
+def spreadsheetbench_report(
+    args: argparse.Namespace, bench: Any, skipped: list[str]
+) -> dict[str, Any] | None:
+    if bench is None:
+        return None
+    return {
+        "sha256": bench.sha256,
+        "image": bench.image,
+        "sample": args.sample,
+        "seed": args.seed if args.sample else None,
+        "skipped_as_unscorable": skipped,
+    }
 
 
 def build_agent(
@@ -251,6 +325,8 @@ def arm_summary(attempts: list[dict[str, Any]], arm: str) -> dict[str, Any]:
         "attempts": sum(a["arm"] == arm for a in attempts),
         "scored": len(scores),
         "mean_score": sum(scores) / len(scores) if scores else None,
+        "turns": sum(a["turns"] for a in attempts if a["arm"] == arm),
+        "agent_seconds": round(sum(a["agent_seconds"] for a in attempts if a["arm"] == arm), 1),
     }
 
 
@@ -258,7 +334,7 @@ def summary_line(attempt: dict[str, Any]) -> str:
     score = "none" if attempt["score"] is None else f"{attempt['score']:.3f}"
     cost = attempt["model_usage"]["cost_usd"]
     return (
-        f"{attempt['arm']} attempt {attempt['attempt']}: score={score}, "
+        f"{attempt['arm']} on {attempt['task']}: score={score}, "
         f"{attempt['stop_reason'] or attempt['status']}, turns={attempt['turns']}, "
         f"{attempt['agent_seconds']}s, cost={'unknown' if cost is None else f'${cost:.4f}'}"
     )
