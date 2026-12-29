@@ -10,7 +10,8 @@ from personal_agent.config import Settings
 from personal_agent.tools import (
     DEFAULT_TOOLS,
     NO_TOOLS,
-    McpServer,
+    HttpServer,
+    StdioServer,
     ToolConfigError,
     ToolSpec,
     load_registry,
@@ -206,17 +207,44 @@ def test_no_config_keeps_the_built_in_tools():
     assert load_registry(None) is DEFAULT_TOOLS
 
 
-def test_runner_rejects_unsupported_providers(tmp_path):
+@pytest.mark.parametrize(
+    ("url", "problem"),
+    [
+        ("http://example.test/mcp", "must use https, except on this machine"),
+        ("http://localhost.example.test/mcp", "must use https, except on this machine"),
+        ("ftp://example.test/mcp", "must be an https:// address"),
+        ("example.test/mcp", "must be an https:// address"),
+        ("https://user:hunter2@example.test/mcp", "must not contain a user name or password"),
+    ],
+)
+def test_an_unsafe_server_address_is_refused_without_repeating_it(tmp_path, url, problem):
     path = tmp_path / "mote.tools.toml"
     path.write_text(
-        '[[provider]]\nid = "github"\nkind = "mcp_http"\nurl = "https://example.test"\n'
-        'allow = ["list_issues"]\n'
+        f'[[provider]]\nid = "notes"\nkind = "mcp_http"\nurl = "{url}"\nallow = ["read"]\n'
     )
-    settings = Settings(
-        "postgresql+asyncpg://unused:unused@localhost/unused", tmp_path, "model", "image", path
+    with pytest.raises(ToolConfigError) as error:
+        load_registry(path)
+    assert "provider 'notes': url: " in str(error.value) and problem in str(error.value)
+    assert url not in str(error.value)
+
+
+def test_a_remote_server_names_its_token_variable(tmp_path):
+    path = tmp_path / "mote.tools.toml"
+    entry = '[[provider]]\nid = "{0}"\nkind = "mcp_http"\nurl = "{1}"\nallow = ["read"]\n'
+    path.write_text(
+        entry.format("notes", "https://example.test/mcp")
+        + 'token_from_host = "NOTES_TOKEN"\n'
+        + entry.format("local", "http://localhost:8000/mcp")
     )
-    with pytest.raises(ToolConfigError, match="mcp_http providers are not supported yet"):
-        runtime.SandboxRunner(settings, None, tools=load_registry(settings.tools_path))
+    assert load_registry(path).servers == (
+        HttpServer(
+            provider="notes",
+            allow=("read",),
+            host_variables=("NOTES_TOKEN",),
+            url="https://example.test/mcp",
+        ),
+        HttpServer(provider="local", allow=("read",), url="http://localhost:8000/mcp"),
+    )
 
 
 def test_runner_accepts_a_host_cli_provider(tmp_path):
@@ -241,7 +269,7 @@ def test_a_stdio_provider_is_registered_as_a_server_the_host_can_start(tmp_path)
     )
     registry = load_registry(path)
     assert registry.servers == (
-        McpServer("github", "mcp_stdio", "gh-mcp", ("--stdio",), (), ("list_issues",)),
+        StdioServer(provider="github", allow=("list_issues",), command="gh-mcp", args=("--stdio",)),
     )
     settings = Settings(
         "postgresql+asyncpg://unused:unused@localhost/unused", tmp_path, "model", "image", path
