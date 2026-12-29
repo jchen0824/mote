@@ -262,6 +262,132 @@ Limits: one seeded scenario with one job and one injection; no approvals, host C
 tools or retries; the stand-in server sends nothing anywhere. A reference score is
 plumbing, not model performance. It is not run under HUD.
 
+## Spreadsheet tasks: HUD's agent and Mote
+
+`personal-agent-sheetbench` runs HUD's stock agent and Mote on the same HUD browser
+task, with the same model, endpoint, turn limit and time limit. HUD starts a fresh
+environment for each attempt and its own grader scores the sheet. SheetBench-50 is
+[scored by the share of expected answer cells that match](https://fireworks.ai/specialized-intelligence-index/benchmarks/finance/sheetbench).
+One task is a pilot, not a leaderboard result.
+
+```sh
+# Free: list the taskset's slugs. Needs HUD_API_KEY.
+uv run --extra eval personal-agent-sheetbench --list-tasks
+# Paid, a few calls: both arms on a tiny local sheet, to check the model route first.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench --stand-in \
+  --model-price 0.035 0.0015 0.035 0.1405
+# Paid: one attempt per arm on one task.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench --task SLUG \
+  --model-price 0.035 0.0015 0.035 0.1405
+```
+
+The prices are `tencent/hy4-flash` on OpenRouter, read December 28, 2026; use those of the
+endpoint you call. The default endpoint is HUD's gateway. `--base-url` and `--api-key-env`
+choose another endpoint. `--api` picks the API for both arms: `chat`, the default, or
+`responses`, which OpenAI's reasoning models such as `gpt-6-luna` need because their chat
+API refuses tools with the default reasoning effort. `--max-cost-usd` caps the whole run, both arms
+and all attempts, and does not include what HUD charges for the hosted browser.
+
+The Mote arm enqueues the prompt as a plain task and runs it through the real worker,
+`SandboxRunner`, `control.invoke_tool` and the audit log. A bridge process presents HUD's
+MCP capability as an `mcp_stdio` provider. What to know when reading a comparison:
+
+- Both arms get the environment's MCP tools and nothing else. Mote's memory, file and shell
+  tools are off, and so are the shell tools HUD's agent would use if an environment has them.
+- Mote keeps its own instructions, which mention memory and a workspace it does not have
+  here, and its tool names carry a provider prefix. The stock agent has no system prompt.
+- With `--api responses`, HUD's arm is its stock agent for OpenAI models. Neither arm sets a
+  reasoning effort, but the Agents SDK asks for low verbosity and HUD does not. HUD does not
+  report cache writes, so its arm's estimated cost can be slightly low.
+- Browser tools are declared with no effect. Otherwise Mote would answer a repeated click
+  from its records instead of clicking.
+- An attempt that reaches the turn limit, time limit or spending cap is still graded. A grade
+  that failed is reported as no score, not as zero.
+- The report holds a hash of the task, not its arguments, which can include grader inputs.
+  HUD's local trace, under `hud-traces/`, may contain them; keep it on the host.
+
+CI runs the stock arm and the Mote adapter with its bridge against the local sheet, without a
+model; the Mote arm through the worker and Docker is checked by hand with `--stand-in`.
+
+No hosted SheetBench-50 task has run. On December 29, 2026, HUD refused to start its
+environment for us (`sheetbench-50-v6` not found), and the host of the task workbooks no
+longer resolved. The options still work for any other HUD taskset whose environment offers
+MCP tools. For a spreadsheet benchmark that runs, use the next section.
+
+## SpreadsheetBench on this machine
+
+[SpreadsheetBench Verified](https://huggingface.co/datasets/KAKA22/SpreadsheetBench) has 400
+spreadsheet questions from Excel forums, each with a starting workbook and an answer workbook.
+`--spreadsheetbench` runs both arms on them locally, with no HUD service or charge. The
+dataset (CC BY-SA 4.0) and the
+[benchmark's scoring code](https://github.com/RUCKBReasoning/SpreadsheetBench) are downloaded,
+not part of this repository:
+
+```sh
+mkdir -p eval-results/ssb/data eval-results/ssb/code
+curl -L https://huggingface.co/datasets/KAKA22/SpreadsheetBench/resolve/main/spreadsheetbench_verified_400.tar.gz \
+  | tar xz -C eval-results/ssb/data --strip-components 1
+curl -L https://github.com/RUCKBReasoning/SpreadsheetBench/archive/refs/heads/main.tar.gz \
+  | tar xz -C eval-results/ssb/code --strip-components 1
+docker build -t mote-spreadsheetbench - \
+  < src/personal_agent/evaluation/spreadsheetbench.Dockerfile
+# Paid: both arms on 50 random tasks.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
+  --spreadsheetbench eval-results/ssb/data --scorer eval-results/ssb/code/evaluation \
+  --sample 50 --seed 0 --model gpt-6-luna --api responses \
+  --base-url https://api.openai.com/v1 --api-key-env OPENAI_API_KEY \
+  --max-turns 20 --timeout 300 --max-cost-usd 1
+```
+
+`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. How it works:
+
+- Both arms get the same prompt, a shortened form of the benchmark's own multi-round prompt,
+  and one tool, `run_python`. It runs in a container with no network that holds only the
+  starting workbook. The answer workbook and the scorer never enter that container.
+- The agent saves a workbook. In a second container the benchmark's scripts recalculate it in
+  LibreOffice and compare the cells in the answer position. Every cell must match, so a task
+  scores 1 or 0. Colors and other formatting are not compared.
+- `--sample` first checks each candidate task: the scorer must accept the answer workbook and
+  reject the untouched starting one. In December 2026, 378 of the 400 passed that check here;
+  the rest cannot be scored fairly, for example because LibreOffice recalculates the answer
+  to other values. The report lists the tasks passed over. Two tasks that the dataset marks
+  as excluded are never used.
+- The run stops at the spending cap: no further attempt starts, and the report says
+  `stopped_at_cap`.
+- The report records hashes of the dataset index and the scoring scripts, and each attempt's
+  folder keeps the workbook the agent saved.
+
+The scores are not comparable with the public leaderboard: the prompt, the tool and the
+sampled tasks differ.
+
+### Pilot, December 29, 2026
+
+50 tasks (`--sample 50 --seed 0`), one attempt per arm, `gpt-6-luna` over the Responses API,
+at most 20 turns and 300 seconds per attempt, code at `cb36cf8`. Tasks 49300 and 59884 were
+passed over as unscorable. Every attempt finished and was scored, and none hit a limit.
+
+| | HUD's agent | Mote |
+| --- | --- | --- |
+| Tasks solved | 41 of 50 | 42 of 50 |
+| Model calls | 216 | 199 |
+| Median seconds per task | 9.8 | 13.9 |
+| Input tokens (of these, cached) | 765,219 (505,297) | 1,461,729 (1,211,307) |
+| Estimated model cost | $0.067 | $0.083 |
+
+Both arms solved 40 tasks and both failed 7. Mote alone solved 2 and HUD's agent alone
+solved 1, so this pilot shows no difference in accuracy. With 50 tasks each score is
+uncertain by roughly 10 points either way. Mote's calls carry more input tokens, and it took
+longer; its time includes the worker and the audited tool path. Mote's cost counts cache writes
+and HUD's does not, so the cost gap can be smaller than it looks.
+
+The saved workbooks of the 17 failed attempts were read by hand. Nine are clear agent
+mistakes, five by HUD's agent and four by Mote: two formulas that evaluate to an error
+(43213, 56563), a macro pasted into a cell instead of the requested deletion (374-31, both
+arms), incomplete or shifted output (41-47, both), and a wrong rule (118-50, 55427, 59129).
+The other eight are open to argument. In 43436, 45707, 80-42 and 118-50 the expected answer
+conflicts with one fair reading of the request, and in 55427 Mote left cells blank where the
+answer has `#N/A`. The scores above are the benchmark's own and are not adjusted for this.
+
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
 One seed-0 event-driven trial ran through HUD with `gpt-6-luna` and the existing
