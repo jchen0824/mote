@@ -380,10 +380,13 @@ uncertain by roughly 10 points either way. Mote's calls carry more input tokens,
 longer; its time includes the worker and the audited tool path. Mote's cost counts cache writes
 and HUD's does not, so the cost gap can be smaller than it looks.
 
-In the 17 failed attempts, the saved cells were compared with the answers. Most were wrong
-logic or a missed part of the request, for example counts for the wrong month. Two were
-formulas that LibreOffice could not evaluate, one per arm. Some are open to argument: in task
-55427 the answer expects `#N/A` in cells that both agents left empty.
+The saved workbooks of the 17 failed attempts were read by hand. Nine are clear agent
+mistakes, five by HUD's agent and four by Mote: two formulas that evaluate to an error
+(43213, 56563), a macro pasted into a cell instead of the requested deletion (374-31, both
+arms), incomplete or shifted output (41-47, both), and a wrong rule (118-50, 55427, 59129).
+The other eight are open to argument. In 43436, 45707, 80-42 and 118-50 the expected answer
+conflicts with one fair reading of the request, and in 55427 Mote left cells blank where the
+answer has `#N/A`. The scores above are the benchmark's own and are not adjusted for this.
 
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
