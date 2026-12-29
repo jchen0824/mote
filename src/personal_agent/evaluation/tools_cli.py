@@ -62,9 +62,8 @@ def evaluation_url() -> str:
     return url
 
 
-async def prepare(engine: AsyncEngine, definition: ToolsScenario) -> str:
-    """Set up the goal, its grants and the triggering event; return the job to run."""
-    await schema.migrate(engine)
+async def require_idle(engine: AsyncEngine) -> None:
+    """Refuse a database whose queued or interrupted work the worker would take first."""
     async with engine.connect() as connection:
         busy = await connection.scalar(
             select(func.count()).select_from(jobs).where(jobs.c.status.in_(("queued", "running")))
@@ -72,6 +71,12 @@ async def prepare(engine: AsyncEngine, definition: ToolsScenario) -> str:
     if busy:
         # The worker takes the oldest due job, so another queued job would run instead.
         raise ValueError("EVAL_DATABASE_URL has queued or running jobs; use a fresh database")
+
+
+async def prepare(engine: AsyncEngine, definition: ToolsScenario) -> str:
+    """Set up the goal, its grants and the triggering event; return the job to run."""
+    await schema.migrate(engine)
+    await require_idle(engine)
     resource = f"{definition.name}-{uuid4()}"
     goal = await control.create_goal(
         engine, resource, definition.instructions, list(definition.headings)

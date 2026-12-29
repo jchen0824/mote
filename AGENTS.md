@@ -229,6 +229,12 @@ from Cursor's public `cursor/plugins` marketplace) through
   `--allow-live-wakes` total and one `--max-cost-usd` budget cover a whole paid run.
   The registry-tools scenario runs one job through the real worker and grants and is
   graded from the audit log and a stand-in MCP server's journal, never the actor's claims.
+  `sheetbench_cli.py` compares HUD's stock agent with Mote on spreadsheet tasks;
+  `browser_bridge.py` turns HUD's MCP tools into an `mcp_stdio` provider, so Mote's calls
+  still go through `invoke_tool`. `spreadsheetbench.py` runs SpreadsheetBench tasks the same
+  way on this machine, in containers without network. Each benchmark's own grader scores both
+  arms, and the answer workbook stays out of the agent's container; never add our own answer
+  check.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes
   the same Make targets. CI runs checks; GitHub branch rules make them merge gates.
 - `tests/`: ordinary tests plus explicitly marked PostgreSQL/Docker integration tests.
