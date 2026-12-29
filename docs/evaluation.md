@@ -329,7 +329,8 @@ curl -L https://huggingface.co/datasets/KAKA22/SpreadsheetBench/resolve/main/spr
   | tar xz -C eval-results/ssb/data --strip-components 1
 curl -L https://github.com/RUCKBReasoning/SpreadsheetBench/archive/refs/heads/main.tar.gz \
   | tar xz -C eval-results/ssb/code --strip-components 1
-docker build -t mote-spreadsheetbench - < docker/spreadsheetbench.Dockerfile
+docker build -t mote-spreadsheetbench - \
+  < src/personal_agent/evaluation/spreadsheetbench.Dockerfile
 # Paid: both arms on 50 random tasks.
 EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
   --spreadsheetbench eval-results/ssb/data --scorer eval-results/ssb/code/evaluation \
