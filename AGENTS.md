@@ -15,7 +15,7 @@ standing goals and local calendar-event ingestion, typed tools with a trusted
 executor, allow-listed MCP tools from local and remote servers, which the operator can manage as connectors, and
 host CLI commands run by that same executor, operator approval pauses that resume after a
 worker restart, synthetic episode fixtures, a preference-memory experiment, and a local
-HUD adapter. Hosted HUD execution, a web UI, MCP sign-in, and multi-user execution are planned. Do not describe this
+HUD adapter. Hosted HUD execution, a web UI, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
 
@@ -195,7 +195,10 @@ from Cursor's public `cursor/plugins` marketplace) through
 - `credentials.py`: encrypts what `connectors.py` stores in `agent_connector_credentials`, with
   a key read from `MOTE_CREDENTIAL_KEY` and no plain-text fallback. Each value is sealed to its
   connector's name and address. The host looks a token up for every request, so replacing one
-  needs no restart; a missing or unreadable one costs a job that connector's tools.
+  needs no restart; a missing or unreadable one costs a job that connector's tools. A browser
+  sign-in (`auth = "oauth"`) is the MCP SDK's: `connectors.CredentialStore` is its `OAuthStore`
+  and replaces a value only if it is still the one last read. Only `connector login` passes the
+  SDK a handler, so a worker can refresh a sign-in but never start one.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
   `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.

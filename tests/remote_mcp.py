@@ -13,18 +13,19 @@ SERVER = Path(__file__).resolve().parent / "fake_mcp_server.py"
 class RemoteServer:
     """One server process on a port of its own. `restart` keeps the URL."""
 
-    def __init__(self, journal, token):
+    def __init__(self, journal, token, *mode):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}/mcp"
         self.journal = journal
         self.token = token
+        self.mode = mode
         self.process = None
 
     def start(self):
         self.process = subprocess.Popen(
-            [sys.executable, str(SERVER), str(self.journal), str(self.port)],
+            [sys.executable, str(SERVER), str(self.journal), str(self.port), *self.mode],
             env={"PATH": os.environ["PATH"], "MOTE_TEST_TOKEN": self.token},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

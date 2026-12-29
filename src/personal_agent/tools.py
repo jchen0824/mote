@@ -5,7 +5,7 @@ import tomllib
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -17,11 +17,15 @@ from pydantic import (
     model_validator,
 )
 
+if TYPE_CHECKING:
+    from mcp.client.oauth import OAuthStore
+
 Effect = Literal["none", "local", "external"]
 Approval = Literal["never", "always"]
 Grant = Literal["none", "goal", "global"]
 Dedupe = Literal["revision", "arguments"]
 Kind = Literal["builtin", "mcp_stdio", "mcp_http", "host_cli"]
+Auth = Literal["token", "oauth"]
 BuiltinName = Literal["read_goal", "save_brief", "notify"]
 
 # OpenAI rejects dots in tool names, so resolved names stay within this pattern.
@@ -103,8 +107,9 @@ class McpHttpProvider(McpProvider):
     url: str
     # The host variable that holds the server's bearer token, never the token itself.
     token_from_host: str | None = None
-    # "token": the operator saved one with `connector set-token`. Connectors only.
-    auth: Literal["token"] | None = None
+    # "token": saved with `connector set-token`. "oauth": a sign-in with `connector login`.
+    # Connectors only.
+    auth: Auth | None = None
 
     @model_validator(mode="after")
     def one_credential(self) -> "McpHttpProvider":
@@ -181,13 +186,15 @@ class StdioServer(McpServer):
 class HttpServer(McpServer):
     """A remote server. Its bearer token is in its one host variable, or stored, or unset.
 
-    `token` looks a stored one up and is called for every request, so a replaced token
-    needs no restart. `connectors.py` fills it in; the registry never holds the value.
+    Stored credentials are read for every request, so a change needs no restart: `token`
+    looks up a pasted one, and `store` holds what a browser sign-in saved. `connectors.py`
+    fills in the one `auth` asks for; the registry never holds a value.
     """
 
     url: str
-    stored_token: bool = False
+    auth: Auth | None = None
     token: Callable[[], Awaitable[str]] | None = None
+    store: "OAuthStore | None" = None
 
 
 @dataclass(frozen=True)
@@ -354,7 +361,7 @@ def _resolve(source: str, config: ToolConfig) -> ToolRegistry:
                         allow=tuple(provider.allow),
                         host_variables=(token,) if token is not None else (),
                         url=provider.url,
-                        stored_token=provider.auth == "token",
+                        auth=provider.auth,
                     )
                 )
             for name in provider.allow:
@@ -407,10 +414,10 @@ def load_registry(path: Path | None) -> ToolRegistry:
     source = f"MOTE_TOOLS {path}"
     registry = _resolve(source, _parse(source, _read_toml(source, path)))
     for server in registry.servers:
-        if isinstance(server, HttpServer) and server.stored_token:
+        if isinstance(server, HttpServer) and server.auth is not None:
             _fail(
                 source,
-                f"provider {server.provider!r}: only a connector can store a token; "
+                f"provider {server.provider!r}: only a connector can store credentials; "
                 "use token_from_host here",
             )
     return registry

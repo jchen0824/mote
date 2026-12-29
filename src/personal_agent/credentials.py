@@ -21,6 +21,10 @@ class CredentialError(ValueError):
     """A stored credential is missing or unusable. The message never holds its value."""
 
 
+class UnreadableCredentialError(CredentialError):
+    """A saved value was sealed with another key, or for another connector or address."""
+
+
 def _cipher() -> AESGCM:
     """Read the key on every use, and never fall back to storing a credential in the clear."""
     value = os.environ.get(KEY_VARIABLE, "")
@@ -52,7 +56,7 @@ def unseal(sealed: bytes, *owner: str) -> str:
     try:
         return cipher.decrypt(sealed[:NONCE_BYTES], sealed[NONCE_BYTES:], _context(owner)).decode()
     except (InvalidTag, ValueError):
-        raise CredentialError(
+        raise UnreadableCredentialError(
             f"the saved credential does not open with this {KEY_VARIABLE}. Use the key it was "
             "saved with, or save it again"
         ) from None
