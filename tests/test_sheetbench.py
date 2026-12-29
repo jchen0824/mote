@@ -150,6 +150,68 @@ def test_the_stock_arm_is_hud_loop_with_metered_calls(bench):
     assert (totals["model_calls"], totals["total_tokens"]) == (3, 300)
 
 
+class ScriptedResponses:
+    """The part of an OpenAI client that HUD's stock agent for OpenAI models uses."""
+
+    def __init__(self, turns):
+        self.turns = iter(turns)
+        self.requests = []
+        self.responses = self
+
+    async def create(self, **request):
+        from openai.types.responses import Response
+
+        self.requests.append(request)
+        calls = next(self.turns)
+        text = {"type": "output_text", "text": "Done", "annotations": []}
+        done = {"type": "message", "id": "m", "role": "assistant", "status": "completed"}
+        output = [
+            {
+                "type": "function_call",
+                "call_id": f"call-{index}",
+                "name": name,
+                "arguments": json.dumps(arguments),
+            }
+            for index, (name, arguments) in enumerate(calls)
+        ] or [{**done, "content": [text]}]
+        return Response.model_validate(
+            {
+                "id": f"scripted-{len(self.requests)}",
+                "object": "response",
+                "created_at": 1,
+                "model": "scripted",
+                "output": output,
+                "parallel_tool_calls": True,
+                "tool_choice": "auto",
+                "tools": [],
+                "usage": {
+                    "input_tokens": 90,
+                    "input_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 0},
+                    "output_tokens": 10,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 100,
+                },
+            }
+        )
+
+
+def test_the_stock_arm_for_openai_models_sees_the_sheet_and_is_metered(bench):
+    from hud.agents.types import OpenAIConfig
+
+    writes = [("write_answer", {"cell": f"A{row}", "value": v}) for row, v in ((1, "42"), (2, "2"))]
+    client = ScriptedResponses([[("screenshot", {})], writes, []])
+    usage = meter()
+    config = OpenAIConfig(model="scripted", model_client=client, max_steps=9)
+    trace = run_task(bench, bench.arms.StockResponsesAgent(config, usage))
+    assert (trace.reward, trace.stop_reason) == (1, "done")
+    offered = {tool["name"] for tool in client.requests[0]["tools"]}
+    assert offered == {"read_input", "write_answer", "screenshot"}
+    assert bench.stand_in.SCREENSHOT_BASE64 in json.dumps(client.requests[1]["input"])
+    totals = usage.summary()
+    assert (totals["model_calls"], totals["cached_input_tokens"]) == (3, 120)
+    assert totals["total_tokens"] == 300
+
+
 def test_the_cap_stops_the_stock_arm_before_its_next_call(bench):
     client = ScriptedChat([[("read_input", {})], []])
     usage = meter(limit=0.00005)

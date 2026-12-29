@@ -264,7 +264,7 @@ plumbing, not model performance. It is not run under HUD.
 
 ## One SheetBench task: HUD's agent and Mote
 
-`personal-agent-sheetbench` runs HUD's stock chat agent and Mote on the same HUD browser
+`personal-agent-sheetbench` runs HUD's stock agent and Mote on the same HUD browser
 task, with the same model, endpoint, turn limit and time limit. HUD starts a fresh
 environment for each attempt and its own grader scores the sheet. SheetBench-50 is
 [scored by the share of expected answer cells that match](https://fireworks.ai/specialized-intelligence-index/benchmarks/finance/sheetbench).
@@ -283,7 +283,9 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench --task SLUG 
 
 The prices are `tencent/hy4-flash` on OpenRouter, read December 28, 2026; use those of the
 endpoint you call. The default endpoint is HUD's gateway. `--base-url` and `--api-key-env`
-choose another chat-completions endpoint. `--max-cost-usd` caps the whole run, both arms
+choose another endpoint. `--api` picks the API for both arms: `chat`, the default, or
+`responses`, which OpenAI's reasoning models such as `gpt-6-luna` need because their chat
+API refuses tools with the default reasoning effort. `--max-cost-usd` caps the whole run, both arms
 and all attempts, and does not include what HUD charges for the hosted browser.
 
 The Mote arm enqueues the prompt as a plain task and runs it through the real worker,
@@ -294,6 +296,9 @@ MCP capability as an `mcp_stdio` provider. What to know when reading a compariso
   tools are off, and so are the shell tools HUD's agent would use if an environment has them.
 - Mote keeps its own instructions, which mention memory and a workspace it does not have
   here, and its tool names carry a provider prefix. The stock agent has no system prompt.
+- With `--api responses`, HUD's arm is its stock agent for OpenAI models. Neither arm sets a
+  reasoning effort, but the Agents SDK asks for low verbosity and HUD does not. HUD does not
+  report cache writes, so its arm's estimated cost can be slightly low.
 - Browser tools are declared with no effect. Otherwise Mote would answer a repeated click
   from its records instead of clicking.
 - An attempt that reaches the turn limit, time limit or spending cap is still graded. A grade

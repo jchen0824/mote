@@ -14,13 +14,21 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, ClassVar, Literal, cast
 
-from agents import Model, ModelResponse, OpenAIChatCompletionsModel, TResponseInputItem
+from agents import (
+    Model,
+    ModelResponse,
+    OpenAIChatCompletionsModel,
+    OpenAIResponsesModel,
+    TResponseInputItem,
+)
 from agents.exceptions import MaxTurnsExceeded
 from hud import Run
 from hud.agents.base import Agent
+from hud.agents.openai.agent import OpenAIAgent
+from hud.agents.openai.tools.mcp_proxy import OpenAIMCPProxyTool
 from hud.agents.openai_compatible.agent import OpenAIChatAgent
 from hud.agents.openai_compatible.tools.mcp_proxy import OpenAICompatibleMCPProxyTool
-from hud.agents.types import AgentConfig, AgentStep, OpenAIChatConfig
+from hud.agents.types import AgentConfig, AgentStep
 from hud.capabilities.mcp import MCPClient
 from hud.types import Step
 from openai import AsyncOpenAI
@@ -36,24 +44,18 @@ ARMS: tuple[Arm, ...] = ("hud", "mote")
 Work = Callable[[str, ToolRegistry], Awaitable[str]]
 
 
-class StockAgent(OpenAIChatAgent):  # type: ignore[misc, unused-ignore]
-    """HUD's own chat-completions loop, unchanged except that its calls are metered.
+class Metered:
+    """Counts and caps the calls of one of HUD's stock agents, and times its run."""
 
-    It keeps only the MCP tools, so an environment that also offers a shell does not give
-    this arm something Mote's arm lacks.
-    """
-
-    tool_catalog: ClassVar[tuple[Any, ...]] = (OpenAICompatibleMCPProxyTool,)
-
-    def __init__(self, config: OpenAIChatConfig, meter: UsageMeter):
-        super().__init__(config)
+    def __init__(self, config: Any, meter: UsageMeter):
+        super().__init__(config)  # type: ignore[call-arg]
         self.meter = meter
         self.seconds = 0.0
 
     async def __call__(self, run: Run) -> None:
         started = time.monotonic()
         try:
-            await super().__call__(run)
+            await super().__call__(run)  # type: ignore[misc]
         finally:
             self.seconds = time.monotonic() - started
 
@@ -61,7 +63,7 @@ class StockAgent(OpenAIChatAgent):  # type: ignore[misc, unused-ignore]
         self.meter.authorize("task")
         tokens = None
         try:
-            step = await super().get_response(*args, **kwargs)
+            step: AgentStep = await super().get_response(*args, **kwargs)  # type: ignore[misc]
             if step.usage is not None:
                 tokens = Tokens(
                     input=step.usage.prompt_tokens or 0,
@@ -71,6 +73,20 @@ class StockAgent(OpenAIChatAgent):  # type: ignore[misc, unused-ignore]
             return step
         finally:
             self.meter.record("task", tokens)
+
+
+# Both stock agents keep only the MCP tools, so an environment that also offers a shell does
+# not give this arm something Mote's arm lacks.
+class StockAgent(Metered, OpenAIChatAgent):  # type: ignore[misc, unused-ignore]
+    """HUD's own chat-completions loop, unchanged except that its calls are metered."""
+
+    tool_catalog: ClassVar[tuple[Any, ...]] = (OpenAICompatibleMCPProxyTool,)
+
+
+class StockResponsesAgent(Metered, OpenAIAgent):  # type: ignore[misc, unused-ignore]
+    """HUD's own loop for OpenAI models, over the Responses API, metered the same way."""
+
+    tool_catalog: ClassVar[tuple[Any, ...]] = (OpenAIMCPProxyTool,)
 
 
 class MoteAgent(Agent[AgentConfig]):  # type: ignore[misc, unused-ignore]
@@ -187,5 +203,8 @@ class SeeingChatModel(OpenAIChatCompletionsModel):
         return await super().get_response(system_instructions, input, *args, **kwargs)
 
 
-def chat_model(name: str, client: AsyncOpenAI) -> Model:
+def mote_model(api: str, name: str, client: AsyncOpenAI) -> Model:
+    if api == "responses":
+        # What the SDK uses for ordinary Mote jobs; its tool results can hold images.
+        return OpenAIResponsesModel(model=name, openai_client=client)
     return SeeingChatModel(model=name, openai_client=client)

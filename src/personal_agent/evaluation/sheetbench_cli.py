@@ -51,7 +51,13 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--arm", choices=("both", "hud", "mote"), default="both")
     result.add_argument("--attempts", type=positive_count, default=1, help="attempts per arm")
     result.add_argument("--model", default="tencent/hy4-flash")
-    result.add_argument("--base-url", default=GATEWAY, help="chat-completions endpoint")
+    result.add_argument("--base-url", default=GATEWAY, help="model endpoint")
+    result.add_argument(
+        "--api",
+        choices=("chat", "responses"),
+        default="chat",
+        help="the endpoint's API for both arms; OpenAI's reasoning models need responses",
+    )
     result.add_argument(
         "--api-key-env", default="HUD_API_KEY", help="variable that holds the endpoint's key"
     )
@@ -109,6 +115,7 @@ async def execute(args: argparse.Namespace) -> int:
         "taskset": "stand-in" if pinned is None else args.taskset,
         "model": args.model,
         "base_url": args.base_url,
+        "api": args.api,
         "model_price": asdict(price) if price else None,
         "limits": {
             "max_turns": args.max_turns,
@@ -183,18 +190,19 @@ def build_agent(
     engine: AsyncEngine | None,
     folder: Path,
 ) -> Any:
-    from hud.agents.types import AgentConfig, OpenAIChatConfig
+    from hud.agents.types import AgentConfig, OpenAIChatConfig, OpenAIConfig
 
-    from .sheetbench import MoteAgent, StockAgent, chat_model
+    from .sheetbench import MoteAgent, StockAgent, StockResponsesAgent, mote_model
 
     if arm == "hud":
-        config = OpenAIChatConfig(
+        responses = args.api == "responses"
+        config = (OpenAIConfig if responses else OpenAIChatConfig)(
             model=args.model,
             model_client=client,
             max_steps=args.max_turns,
             timeout_seconds=args.timeout,
         )
-        return StockAgent(config, meter)
+        return (StockResponsesAgent if responses else StockAgent)(config, meter)
     assert engine is not None
     from personal_agent.runtime import SandboxRunner
 
@@ -204,7 +212,7 @@ def build_agent(
         model=args.model,
         image=os.getenv("SANDBOX_IMAGE", "python:3.12-slim"),
     )
-    model = chat_model(args.model, client)
+    model = mote_model(args.api, args.model, client)
 
     async def work(prompt: str, registry: ToolRegistry) -> str:
         runner = SandboxRunner(
