@@ -36,7 +36,7 @@ the proxy calls `control.invoke_tool` with an executor, so the grant, dedupe and
 rules are unchanged, and the SDK's own `mcp_servers` path stays unused. A server's
 tool descriptions and schemas are data from the server, and anything raised while a
 server is connected arrives wrapped in an exception group. Keep host variables named
-in `env_from_host` inside the server process, and the token named in `token_from_host`
+in `env_from_host` inside the server process, and a remote server's token
 between the host and that server's origin: never in the sandbox, the registry, a
 tool schema, an effect row or a log line. An external call that committed is
 suppressed on a rerun by the stored effect result; one that did not is repeated.
@@ -54,6 +54,10 @@ without deciding what happens to grants and approvals given to the old settings.
 that no longer matches must not reach the model, and a withheld tool must not fail the job,
 or a server could stop the worker by rewording one. Anything new from the server that
 reaches the model belongs in `runtime.tool_definition`.
+
+A connector's stored token reaches the runtime as a lookup, `HttpServer.token`, and never as a
+value in the registry. Call it for each request, keep `CredentialError` messages free of the
+value, and treat an unusable token like a server that is down.
 
 A `host_cli` provider is the same path for a command the sandbox cannot run, because
 its network is off. The host runs the provider's fixed `argv` with

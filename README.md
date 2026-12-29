@@ -101,8 +101,9 @@ allow = ["read_note", "send_note"]
 server needs none. The host sends the token to the server and nowhere else: a redirect to
 another host is not followed. The URL must use `https`, except on this machine, and may not
 hold a user name or password. It is saved and listed as written, so do not put a key in its
-query either. Sign-in and token refresh are not supported yet, so replace an expired token
-in the worker's environment and restart the worker.
+query either. To replace this token, change the variable and restart the worker. A connector
+can [store its token](#stored-tokens) instead, which needs no restart. Sign-in and token
+refresh are not supported yet.
 
 A remote server can fail without anything changing here, so it does not stop the worker. If
 it cannot be reached or refuses the token when a job starts, the worker logs a warning and
@@ -169,6 +170,40 @@ environment: a variable set only in the shell that ran `enable` is still missing
 As with a server in the file, a job fails and the worker stops if the command of an enabled
 `mcp_stdio` connector cannot start. A name may be used in the file or as a connector, not
 both.
+
+### Stored tokens
+
+A remote connector can use a token that Mote stores, instead of one in the worker's
+environment. Write `auth = "token"` in place of `token_from_host`:
+
+```toml
+id = "notes"
+kind = "mcp_http"
+url = "https://notes.example.com/mcp"
+auth = "token"
+allow = ["read_note", "send_note"]
+```
+
+```sh
+openssl rand -hex 32                             # once: set it as MOTE_CREDENTIAL_KEY
+uv run personal-agent connector add notes.toml
+uv run personal-agent connector set-token notes  # asks for the token, or reads it from a pipe
+uv run personal-agent connector enable notes
+uv run personal-agent connector logout notes     # deletes the token, keeps the connector
+```
+
+Run `set-token` again to replace the token. The next request uses the new one, even in a job
+that is already running. If the token is missing, cannot be read or is refused, jobs run
+without the connector's tools and the worker logs why. Grants are not touched, so if the new
+token belongs to another account, the tools you granted now act on that account.
+
+The token is encrypted in PostgreSQL with `MOTE_CREDENTIAL_KEY`, which the worker and the CLI
+must both have. A copy of the database does not reveal it; someone who controls the worker's
+machine can still read it. The encryption also covers the connector's name and address, so a
+changed address cannot be sent the old token. If you lose or change the key, save each token
+again. `connector list` shows when a token was saved, never its value, and `remove` deletes it.
+`logout` does not cancel the token at the provider. Only connectors can store a token; a
+server in the `MOTE_TOOLS` file cannot.
 
 ## Host CLI tools
 

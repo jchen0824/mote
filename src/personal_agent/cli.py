@@ -1,6 +1,9 @@
 import argparse
 import asyncio
+import getpass
 import json
+import re
+import sys
 from argparse import Namespace
 from datetime import UTC, datetime
 from functools import partial
@@ -78,7 +81,9 @@ def parser() -> argparse.ArgumentParser:
     for action, purpose in (
         ("check", "Start the server once and compare its tools with the settings"),
         ("disable", "Stop offering a connector's tools from the next job on"),
-        ("remove", "Delete a connector and every grant for its tools"),
+        ("remove", "Delete a connector, its credentials and every grant for its tools"),
+        ("set-token", "Save or replace a connector's token, asked for or read from stdin"),
+        ("logout", "Delete a connector's saved credentials and keep the connector"),
     ):
         connector.add_parser(action, help=purpose).add_argument("name")
     pause = commands.add_parser("pause-goal", help="Disable actions and future wakes for a goal")
@@ -101,6 +106,15 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def read_token() -> str:
+    """Take a token from a hidden prompt or a pipe, never from an argument others can see."""
+    token = getpass.getpass("Token: ") if sys.stdin.isatty() else sys.stdin.read()
+    token = token.strip()
+    if not re.fullmatch(r"[\x21-\x7e]+", token):
+        raise ValueError("The token is empty or has a character that a header cannot hold")
+    return token
+
+
 async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namespace) -> object:
     """Run one `connector` command and return what to print."""
     if args.action == "add":
@@ -115,6 +129,12 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     if args.action == "remove":
         revoked = await connectors.remove(engine, args.name)
         return {"connector": args.name, "removed": True, "grants_revoked": revoked}
+    if args.action == "set-token":
+        await connectors.set_token(engine, args.name, read_token())
+        return {"connector": args.name, "token_saved": True}
+    if args.action == "logout":
+        deleted = await connectors.logout(engine, args.name)
+        return {"connector": args.name, "credentials_deleted": deleted}
     report, definitions = await check_connector(await connectors.registry_of(engine, args.name))
     if args.action == "enable":
         if report["missing"]:

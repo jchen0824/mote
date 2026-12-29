@@ -2,7 +2,7 @@
 
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, NoReturn
@@ -103,6 +103,14 @@ class McpHttpProvider(McpProvider):
     url: str
     # The host variable that holds the server's bearer token, never the token itself.
     token_from_host: str | None = None
+    # "token": the operator saved one with `connector set-token`. Connectors only.
+    auth: Literal["token"] | None = None
+
+    @model_validator(mode="after")
+    def one_credential(self) -> "McpHttpProvider":
+        if self.auth is not None and self.token_from_host is not None:
+            raise ValueError("use either auth or token_from_host, not both")
+        return self
 
     @field_validator("url")
     @classmethod
@@ -114,7 +122,9 @@ class McpHttpProvider(McpProvider):
         if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
             raise ValueError("must use https, except on this machine")
         if parts.username is not None or parts.password is not None:
-            raise ValueError("must not contain a user name or password; use token_from_host")
+            raise ValueError(
+                "must not contain a user name or password; use auth or token_from_host"
+            )
         return url
 
 
@@ -169,9 +179,15 @@ class StdioServer(McpServer):
 
 @dataclass(frozen=True, kw_only=True)
 class HttpServer(McpServer):
-    """A remote server. Its one host variable, if any, holds the bearer token."""
+    """A remote server. Its bearer token is in its one host variable, or stored, or unset.
+
+    `token` looks a stored one up and is called for every request, so a replaced token
+    needs no restart. `connectors.py` fills it in; the registry never holds the value.
+    """
 
     url: str
+    stored_token: bool = False
+    token: Callable[[], Awaitable[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -338,6 +354,7 @@ def _resolve(source: str, config: ToolConfig) -> ToolRegistry:
                         allow=tuple(provider.allow),
                         host_variables=(token,) if token is not None else (),
                         url=provider.url,
+                        stored_token=provider.auth == "token",
                     )
                 )
             for name in provider.allow:
@@ -388,7 +405,15 @@ def load_registry(path: Path | None) -> ToolRegistry:
     if path is None:
         return DEFAULT_TOOLS
     source = f"MOTE_TOOLS {path}"
-    return _resolve(source, _parse(source, _read_toml(source, path)))
+    registry = _resolve(source, _parse(source, _read_toml(source, path)))
+    for server in registry.servers:
+        if isinstance(server, HttpServer) and server.stored_token:
+            _fail(
+                source,
+                f"provider {server.provider!r}: only a connector can store a token; "
+                "use token_from_host here",
+            )
+    return registry
 
 
 def connector_registry(config: Mapping[str, Any], source: str) -> ToolRegistry:
