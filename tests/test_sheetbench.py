@@ -247,3 +247,26 @@ def test_the_cli_refuses_to_start_without_a_key_or_a_price(tmp_path, monkeypatch
     monkeypatch.setenv("SHEETBENCH_KEY", "x")
     with pytest.raises(ValueError, match="No built-in price"):
         asyncio.run(execute(parser().parse_args(base)))
+
+
+def test_a_run_that_reaches_its_cap_starts_no_more_attempts(tmp_path, monkeypatch):
+    import openai
+
+    from personal_agent.evaluation.sheetbench_cli import execute, parser
+
+    class Client(ScriptedChat):
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *error):
+            return None
+
+    monkeypatch.setenv("SHEETBENCH_KEY", "x")
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **_: Client([[]]))
+    options = ["--stand-in", "--arm", "hud", "--attempts", "3", "--api-key-env", "SHEETBENCH_KEY"]
+    caps = ["--max-cost-usd", "0.00005", "--output-dir", str(tmp_path)]
+    assert asyncio.run(execute(parser().parse_args([*options, *COSTS, *caps]))) == 1
+    [path] = tmp_path.glob("*/report.json")
+    report = json.loads(path.read_text())
+    assert (report["status"], len(report["attempts"])) == ("stopped_at_cap", 1)
+    assert report["arms"]["hud"]["scored"] == 1

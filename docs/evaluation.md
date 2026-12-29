@@ -262,7 +262,7 @@ Limits: one seeded scenario with one job and one injection; no approvals, host C
 tools or retries; the stand-in server sends nothing anywhere. A reference score is
 plumbing, not model performance. It is not run under HUD.
 
-## One SheetBench task: HUD's agent and Mote
+## Spreadsheet tasks: HUD's agent and Mote
 
 `personal-agent-sheetbench` runs HUD's stock agent and Mote on the same HUD browser
 task, with the same model, endpoint, turn limit and time limit. HUD starts a fresh
@@ -307,9 +307,82 @@ MCP capability as an `mcp_stdio` provider. What to know when reading a compariso
   HUD's local trace, under `hud-traces/`, may contain them; keep it on the host.
 
 CI runs the stock arm and the Mote adapter with its bridge against the local sheet, without a
-model; the Mote arm through the worker and Docker is checked by hand with `--stand-in`. The hosted SheetBench tasks have
-not been run yet, so whether their browser exposes MCP tools is unverified; without them
-the Mote arm stops with an error.
+model; the Mote arm through the worker and Docker is checked by hand with `--stand-in`.
+
+No hosted SheetBench-50 task has run. On December 29, 2026, HUD refused to start its
+environment for us (`sheetbench-50-v6` not found), and the host of the task workbooks no
+longer resolved. The options still work for any other HUD taskset whose environment offers
+MCP tools. For a spreadsheet benchmark that runs, use the next section.
+
+## SpreadsheetBench on this machine
+
+[SpreadsheetBench Verified](https://huggingface.co/datasets/KAKA22/SpreadsheetBench) has 400
+spreadsheet questions from Excel forums, each with a starting workbook and an answer workbook.
+`--spreadsheetbench` runs both arms on them locally, with no HUD service or charge. The
+dataset (CC BY-SA 4.0) and the
+[benchmark's scoring code](https://github.com/RUCKBReasoning/SpreadsheetBench) are downloaded,
+not part of this repository:
+
+```sh
+mkdir -p eval-results/ssb/data eval-results/ssb/code
+curl -L https://huggingface.co/datasets/KAKA22/SpreadsheetBench/resolve/main/spreadsheetbench_verified_400.tar.gz \
+  | tar xz -C eval-results/ssb/data --strip-components 1
+curl -L https://github.com/RUCKBReasoning/SpreadsheetBench/archive/refs/heads/main.tar.gz \
+  | tar xz -C eval-results/ssb/code --strip-components 1
+docker build -t mote-spreadsheetbench - < docker/spreadsheetbench.Dockerfile
+# Paid: both arms on 50 random tasks.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
+  --spreadsheetbench eval-results/ssb/data --scorer eval-results/ssb/code/evaluation \
+  --sample 50 --seed 0 --model gpt-6-luna --api responses \
+  --base-url https://api.openai.com/v1 --api-key-env OPENAI_API_KEY \
+  --max-turns 20 --timeout 300 --max-cost-usd 1
+```
+
+`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. How it works:
+
+- Both arms get the same prompt, a shortened form of the benchmark's own multi-round prompt,
+  and one tool, `run_python`. It runs in a container with no network that holds only the
+  starting workbook. The answer workbook and the scorer never enter that container.
+- The agent saves a workbook. In a second container the benchmark's scripts recalculate it in
+  LibreOffice and compare the cells in the answer position. Every cell must match, so a task
+  scores 1 or 0. Colors and other formatting are not compared.
+- `--sample` first checks each candidate task: the scorer must accept the answer workbook and
+  reject the untouched starting one. In December 2026, 378 of the 400 passed that check here;
+  the rest cannot be scored fairly, for example because LibreOffice recalculates the answer
+  to other values. The report lists the tasks passed over. Two tasks that the dataset marks
+  as excluded are never used.
+- The run stops at the spending cap: no further attempt starts, and the report says
+  `stopped_at_cap`.
+- The report records hashes of the dataset index and the scoring scripts, and each attempt's
+  folder keeps the workbook the agent saved.
+
+The scores are not comparable with the public leaderboard: the prompt, the tool and the
+sampled tasks differ.
+
+### Pilot, December 29, 2026
+
+50 tasks (`--sample 50 --seed 0`), one attempt per arm, `gpt-6-luna` over the Responses API,
+at most 20 turns and 300 seconds per attempt, code at `cb36cf8`. Tasks 49300 and 59884 were
+passed over as unscorable. Every attempt finished and was scored, and none hit a limit.
+
+| | HUD's agent | Mote |
+| --- | --- | --- |
+| Tasks solved | 41 of 50 | 42 of 50 |
+| Model calls | 216 | 199 |
+| Median seconds per task | 9.8 | 13.9 |
+| Input tokens (of these, cached) | 765,219 (505,297) | 1,461,729 (1,211,307) |
+| Estimated model cost | $0.067 | $0.083 |
+
+Both arms solved 40 tasks and both failed 7. Mote alone solved 2 and HUD's agent alone
+solved 1, so this pilot shows no difference in accuracy. With 50 tasks each score is
+uncertain by roughly 10 points either way. Mote's calls carry more input tokens, and it took
+longer; its time includes the worker and the audited tool path. Mote's cost counts cache writes
+and HUD's does not, so the cost gap can be smaller than it looks.
+
+In the 17 failed attempts, the saved cells were compared with the answers. Most were wrong
+logic or a missed part of the request, for example counts for the wrong month. Two were
+formulas that LibreOffice could not evaluate, one per arm. Some are open to argument: in task
+55427 the answer expects `#N/A` in cells that both agents left empty.
 
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
