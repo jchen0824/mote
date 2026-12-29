@@ -192,6 +192,10 @@ from Cursor's public `cursor/plugins` marketplace) through
   grants of the connector's tools, take the workspace lock so no job runs with other
   settings, and refuse while a paused run waits on one of them, so a reused name never
   inherits permission. The model has no tool that reads or writes this table.
+- `credentials.py`: encrypts what `connectors.py` stores in `agent_connector_credentials`, with
+  a key read from `MOTE_CREDENTIAL_KEY` and no plain-text fallback. Each value is sealed to its
+  connector's name and address. The host looks a token up for every request, so replacing one
+  needs no restart; a missing or unreadable one costs a job that connector's tools.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
   `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.
@@ -206,7 +210,7 @@ from Cursor's public `cursor/plugins` marketplace) through
   capped, and a process that outruns its timeout killed and recorded as `timeout`
   with no effect. A server or command process receives only `PATH` and the
   host variables named in `env_from_host`; the sandbox receives none of them.
-  A remote server receives only the bearer token named in `token_from_host`, and one that
+  A remote server receives only its bearer token, from `token_from_host` or stored, and one that
   is down or drops a tool costs a job those tools without failing it.
   With `on_answer` set, as `personal-agent work` does, the runner hands over the answer
   before memory generation and `store.record_answer` completes the job; the worker holds

@@ -55,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
+from .credentials import CredentialError
 from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
 from .store import paused_run
@@ -170,7 +171,7 @@ def mcp_client(server: McpServer) -> Client:
     if isinstance(server, HttpServer):
         # The SDK follows a redirect only within the URL's origin, so the token cannot be
         # sent to another host. A network error fails one call instead of the whole job.
-        [token] = variables.values() or [None]
+        token = server.token or next(iter(variables.values()), None)
         return Client(
             server.url,
             auth=BearerAuth(token) if token is not None else None,
@@ -184,6 +185,9 @@ async def connect_server(
     stack: AsyncExitStack, server: McpServer
 ) -> tuple[Client, dict[str, McpTool]]:
     """Connect to one MCP server and list every tool it offers, allowed or not."""
+    if isinstance(server, HttpServer) and server.token is not None:
+        # Fail here, where the reason is still ours; the MCP SDK would wrap it.
+        await server.token()
     client = await stack.enter_async_context(mcp_client(server))
     offered: dict[str, McpTool] = {}
     cursor = None
@@ -231,7 +235,7 @@ async def check_connector(
     try:
         async with AsyncExitStack() as stack:
             _, offered = await connect_server(stack, server)
-    except ToolConfigError:
+    except (ToolConfigError, CredentialError):
         raise
     except Exception as error:
         # An exception group is an Exception too, so one handler covers both shapes.
@@ -299,6 +303,9 @@ async def connect_servers(stack: AsyncExitStack, registry: ToolRegistry) -> dict
         except Exception as error:
             if not is_remote:
                 raise
+            if isinstance(error, CredentialError):
+                logger.warning("Withheld every tool of %s: %s", server.provider, error)
+                continue
             logger.warning(
                 "Withheld every tool of %s: cannot reach the server (%s)",
                 server.provider,

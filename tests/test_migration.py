@@ -30,7 +30,7 @@ BRIEF = "Status\nMaterials pending."
 OLD_SCHEMA = """
 DROP TABLE IF EXISTS alembic_version, agent_action_attempts, agent_effects, agent_events,
     agent_event_jobs, agent_grants, agent_goals, agent_approvals, agent_paused_runs,
-    agent_connectors CASCADE;
+    agent_connectors, agent_connector_credentials CASCADE;
 
 CREATE TABLE agent_goals (
     id VARCHAR NOT NULL,

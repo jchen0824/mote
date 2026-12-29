@@ -1,6 +1,7 @@
 """Connectors: MCP servers the operator adds, enables, disables and removes by name."""
 
 import asyncio
+import io
 import json
 import sys
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import cli, connectors, control, runtime
 from personal_agent.config import Settings
+from personal_agent.credentials import CredentialError, seal, unseal
 from personal_agent.store import enqueue, list_jobs, retry
 from personal_agent.tools import (
     NO_TOOLS,
@@ -38,7 +40,13 @@ NOTES = {
 }
 
 
-def write_connector(tmp_path, *, allow=("read_note", "send_note"), url=None):
+def write_connector(
+    tmp_path,
+    *,
+    allow=("read_note", "send_note"),
+    url=None,
+    credential='token_from_host = "MOTE_TEST_TOKEN"',
+):
     """Describe the fake server as a process to start or, with a `url`, as a remote server."""
     path = tmp_path / "notes.toml"
     reach = (
@@ -46,7 +54,7 @@ def write_connector(tmp_path, *, allow=("read_note", "send_note"), url=None):
         f"args = [{json.dumps(str(SERVER))}, {json.dumps(str(tmp_path / 'journal.jsonl'))}]\n"
         'env_from_host = ["MOTE_TEST_TOKEN"]\n'
         if url is None
-        else f'kind = "mcp_http"\nurl = "{url}"\ntoken_from_host = "MOTE_TEST_TOKEN"\n'
+        else f'kind = "mcp_http"\nurl = "{url}"\n{credential}\n'
     )
     path.write_text(
         f'id = "notes"\n{reach}'
@@ -482,5 +490,176 @@ def test_a_paused_call_waits_for_its_connector(database, tmp_path, monkeypatch):
         assert [call.arguments for call in resumed.calls] == [{"text": "hi"}]
         assert [row["status"] for row in await list_jobs(engine)] == ["completed"]
         assert await connectors.remove(engine, "desk") == 1
+
+    in_database(database, scenario)
+
+
+KEY = "ab" * 32
+
+
+@pytest.fixture
+def stored(tmp_path, monkeypatch):
+    """The fake remote server behind a connector whose token Mote stores."""
+    monkeypatch.setenv("MOTE_CREDENTIAL_KEY", KEY)
+    remote = RemoteServer(tmp_path / "journal.jsonl", TOKEN)
+    remote.start()
+    remote.file = write_connector(tmp_path, url=remote.url, credential='auth = "token"')
+    yield remote
+    remote.stop()
+
+
+def test_a_sealed_credential_opens_only_with_its_key_and_owner(monkeypatch):
+    monkeypatch.setenv("MOTE_CREDENTIAL_KEY", KEY)
+    sealed = seal(TOKEN, "notes", "https://a.test", "token")
+    assert TOKEN.encode() not in sealed
+    assert sealed != seal(TOKEN, "notes", "https://a.test", "token")
+    assert unseal(sealed, "notes", "https://a.test", "token") == TOKEN
+    for owner in (("other", "https://a.test", "token"), ("notes", "https://b.test", "token")):
+        with pytest.raises(CredentialError, match="does not open"):
+            unseal(sealed, *owner)
+    with pytest.raises(CredentialError, match="does not open"):
+        unseal(sealed[:-1], "notes", "https://a.test", "token")
+    monkeypatch.setenv("MOTE_CREDENTIAL_KEY", "cd" * 32)
+    with pytest.raises(CredentialError, match="does not open"):
+        unseal(sealed, "notes", "https://a.test", "token")
+
+
+@pytest.mark.parametrize(
+    ("key", "problem"),
+    [(None, "Set MOTE_CREDENTIAL_KEY"), ("", "Set MOTE_CREDENTIAL_KEY"), ("secret", "64 hex")],
+)
+def test_nothing_is_sealed_without_a_usable_key(monkeypatch, key, problem):
+    if key is None:
+        monkeypatch.delenv("MOTE_CREDENTIAL_KEY", raising=False)
+    else:
+        monkeypatch.setenv("MOTE_CREDENTIAL_KEY", key)
+    with pytest.raises(CredentialError, match=problem) as error:
+        seal(TOKEN, "notes")
+    assert TOKEN not in str(error.value) and "secret" not in str(error.value)
+
+
+def test_only_a_remote_connector_with_one_credential_can_store_a_token(tmp_path):
+    both = write_connector(
+        tmp_path, url="https://a.test", credential='auth = "token"\ntoken_from_host = "X"'
+    )
+    with pytest.raises(ToolConfigError, match="use either auth or token_from_host"):
+        read_connector(both)
+    config = tmp_path / "mote.tools.toml"
+    config.write_text(
+        '[[provider]]\nid = "notes"\nkind = "mcp_http"\nurl = "https://a.test"\n'
+        'auth = "token"\nallow = ["a"]\n'
+    )
+    with pytest.raises(ToolConfigError, match="only a connector can store a token"):
+        load_registry(config)
+
+
+@pytest.mark.integration
+def test_the_operator_saves_and_deletes_a_token_without_seeing_it(
+    command, tmp_path, monkeypatch, stored
+):
+    def set_token(name, value):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(value))
+        return command("connector", "set-token", name)
+
+    command("connector", "add", stored.file)
+    with pytest.raises(SystemExit, match="no token is saved. Run .* set-token notes"):
+        command("connector", "enable", "notes")
+    for bad in ("", "\n", "two words", "tab\tin", "caf\u00e9"):
+        with pytest.raises(SystemExit, match="empty or has a character") as error:
+            set_token("notes", bad)
+        assert not bad.strip() or bad not in str(error.value)
+    assert command("connector", "list")[0]["token_saved_at"] is None
+
+    set_token("notes", "wrong-token")
+    with pytest.raises(SystemExit, match="cannot reach the server") as error:
+        command("connector", "enable", "notes")
+    assert "wrong-token" not in str(error.value)
+    assert set_token("notes", TOKEN + "\n") == {"connector": "notes", "token_saved": True}
+    enabled = command("connector", "enable", "notes")
+    [listed] = command("connector", "list")
+    assert enabled["enabled"] is True and listed["token_saved_at"]
+    assert TOKEN not in json.dumps([enabled, listed])
+
+    assert command("connector", "logout", "notes")["credentials_deleted"] is True
+    assert command("connector", "logout", "notes")["credentials_deleted"] is False
+    with pytest.raises(SystemExit, match="Unknown connector 'other'"):
+        set_token("other", TOKEN)
+    command("connector", "remove", "notes")
+    command("connector", "add", write_connector(tmp_path, url=stored.url))
+    with pytest.raises(SystemExit, match='do not say auth = "token"'):
+        set_token("notes", TOKEN)
+
+
+@pytest.mark.integration
+def test_a_replaced_token_reaches_the_next_job_without_a_restart(
+    database, tmp_path, runner_for, stored, monkeypatch, caplog
+):
+    async def scenario(engine):
+        next_job = runner_for(engine)
+        both = ["notes__read_note", "notes__send_note"]
+        await connectors.add(engine, read_connector(stored.file), NO_TOOLS)
+        await connectors.set_token(engine, "notes", TOKEN)
+        await enable(engine, "notes")
+        await control.grant(engine, "notes__send_note", None)
+        assert await next_job("first") == (both, "accepted")
+
+        # The provider replaced the token: jobs go on without the tools until it is saved.
+        stored.token = "new-token-9876543210"
+        stored.restart()
+        assert await next_job("expired") == ([], None)
+        await connectors.set_token(engine, "notes", stored.token)
+        assert await next_job("replaced") == (both, "accepted")
+
+        await connectors.logout(engine, "notes")
+        assert await next_job("logged out") == ([], None)
+        assert "no token is saved" in caplog.text
+        await connectors.set_token(engine, "notes", stored.token)
+        monkeypatch.delenv("MOTE_CREDENTIAL_KEY")
+        assert await next_job("no key") == ([], None)
+        assert "Set MOTE_CREDENTIAL_KEY" in caplog.text
+        assert served(tmp_path) == ["send_note", "send_note"]
+
+        # Neither token is anywhere the agent, the audit log or an operator's log can show.
+        async with engine.connect() as connection:
+            tables = (
+                await connection.scalars(
+                    text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+                )
+            ).all()
+            assert "agent_connector_credentials" in tables
+            dump = [
+                str((await connection.execute(text(f'SELECT t::text FROM "{table}" t'))).all())
+                for table in tables
+            ]
+        for token in (TOKEN, stored.token):
+            for encoded in (token, token.encode().hex()):
+                assert encoded not in "".join(dump) + caplog.text
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_a_token_stays_with_the_address_and_connector_it_was_saved_for(
+    database, stored, monkeypatch
+):
+    async def scenario(engine):
+        await connectors.add(engine, read_connector(stored.file), NO_TOOLS)
+        await connectors.set_token(engine, "notes", TOKEN)
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "UPDATE agent_connectors "
+                    'SET config = config || \'{"url": "https://elsewhere.test"}\''
+                )
+            )
+        [server] = (await connectors.registry_of(engine, "notes")).servers
+        with pytest.raises(CredentialError, match="does not open"):
+            await server.token()
+        await connectors.remove(engine, "notes")
+        async with engine.connect() as connection:
+            count = await connection.scalar(
+                text("SELECT count(*) FROM agent_connector_credentials")
+            )
+        assert count == 0
 
     in_database(database, scenario)

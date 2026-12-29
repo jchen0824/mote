@@ -100,6 +100,7 @@ def check(root: Path) -> list[str]:
         "worker",
         "control",
         "connectors",
+        "credentials",
         "tools",
         "evaluation/world",
         "evaluation/grading",
