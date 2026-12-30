@@ -171,9 +171,10 @@ that still carried `allow_notify`. A fake stdio MCP server in `tests/` covers th
 proxy path: an allow-listed read, a tool the config omits never reaching the model,
 an ungranted external call the server never sees, a rerun answered from the stored
 result, an approval-gated tool refused before the call, and the host variables the
-server process does and does not receive. They also check that the migrated schema
-leaves Alembic autogenerate nothing to propose. These tests use PostgreSQL and an injected
-runner without paid model calls.
+server process does and does not receive. `test_tool_call_rules.py` tries every mix of
+job, goal, grant, approval and argument states against the order of checks above. They
+also check that the migrated schema leaves Alembic autogenerate nothing to propose.
+These tests use PostgreSQL and an injected runner without paid model calls.
 
 The CLI integration journey creates a goal, submits a calendar event and its
 reschedule, runs the worker for each event, then checks the persisted job, brief,
