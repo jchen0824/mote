@@ -68,7 +68,21 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--image", default="mote-spreadsheetbench", help="SpreadsheetBench image")
     result.add_argument("--seed", type=int, default=0, help="picks the --sample tasks")
-    result.add_argument("--arm", choices=("both", "hud", "mote"), default="both")
+    result.add_argument(
+        "--arm",
+        choices=("both", "hud", "mote", "self-check"),
+        default="both",
+        help="both is HUD's agent and Mote; self-check is Mote without and with its "
+        "instruction to check its own result",
+    )
+    result.add_argument(
+        "--exclude",
+        type=Path,
+        nargs="+",
+        default=[],
+        metavar="REPORT",
+        help="earlier report.json files whose tasks --sample must not draw again",
+    )
     result.add_argument("--attempts", type=positive_count, default=1, help="attempts per arm")
     result.add_argument("--model", default="tencent/hy4-flash")
     result.add_argument("--base-url", default=GATEWAY, help="model endpoint")
@@ -100,6 +114,9 @@ async def execute(args: argparse.Namespace) -> int:
         raise ValueError("--spreadsheetbench needs --scorer, and does not go with --stand-in")
     if args.sample and not local:
         raise ValueError("--sample needs --spreadsheetbench")
+    if args.exclude and not args.sample:
+        raise ValueError("--exclude needs --sample")
+    used = tasks_in(args.exclude)
     if not local and not args.stand_in and not os.getenv("HUD_API_KEY"):
         raise ValueError("Set HUD_API_KEY: HUD hosts the taskset and its browser")
     directory = args.output_dir.resolve() / str(uuid4())
@@ -131,13 +148,13 @@ async def execute(args: argparse.Namespace) -> int:
     price = model_price(args, args.model)
     # Both arms and every attempt draw on one budget.
     budget = Budget(args.max_cost_usd)
-    arms = ARMS if args.arm == "both" else (args.arm,)
+    arms = ARMS[args.arm]
     # Each task with the function that builds it, given the attempt's folder.
     plan: list[tuple[str, Callable[[Path], Any]]] = []
     skipped: list[str] = []
     if bench is not None:
         if args.sample:
-            rows, skipped = await sample(bench, args.sample, args.seed)
+            rows, skipped = await sample(bench, args.sample, args.seed, used)
         else:
             rows = [bench.rows[task_id] for task_id in args.task]
         plan = [(row.id, partial(spreadsheet_task, bench, row)) for row in rows]
@@ -146,7 +163,7 @@ async def execute(args: argparse.Namespace) -> int:
     else:
         taskset = await asyncio.to_thread(Taskset.from_api, args.taskset)
         plan = [(slug, partial(same_task, taskset[slug])) for slug in args.task]
-    engine = create_async_engine(evaluation_url()) if "mote" in arms else None
+    engine = create_async_engine(evaluation_url()) if arms != ("hud",) else None
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / "report.json"
     attempts: list[dict[str, Any]] = []
@@ -154,7 +171,7 @@ async def execute(args: argparse.Namespace) -> int:
         "status": "running",
         "provenance": provenance(),
         "taskset": taskset_name(args),
-        "spreadsheetbench": spreadsheetbench_report(args, bench, skipped),
+        "spreadsheetbench": spreadsheetbench_report(args, bench, skipped, used),
         "model": args.model,
         "base_url": args.base_url,
         "api": args.api,
@@ -236,6 +253,12 @@ def task_hash(task: Any) -> str:
     return hashlib.sha256(row.encode()).hexdigest()
 
 
+def tasks_in(reports: list[Path]) -> frozenset[str]:
+    return frozenset(
+        attempt["task"] for path in reports for attempt in json.loads(path.read_text())["attempts"]
+    )
+
+
 def taskset_name(args: argparse.Namespace) -> str:
     if args.spreadsheetbench is not None:
         return "SpreadsheetBench Verified"
@@ -243,7 +266,7 @@ def taskset_name(args: argparse.Namespace) -> str:
 
 
 def spreadsheetbench_report(
-    args: argparse.Namespace, bench: Any, skipped: list[str]
+    args: argparse.Namespace, bench: Any, skipped: list[str], used: frozenset[str]
 ) -> dict[str, Any] | None:
     if bench is None:
         return None
@@ -253,6 +276,7 @@ def spreadsheetbench_report(
         "sample": args.sample,
         "seed": args.seed if args.sample else None,
         "skipped_as_unscorable": skipped,
+        "excluded": sorted(used),
     }
 
 
@@ -297,6 +321,7 @@ def build_agent(
             model=model,
             max_turns=args.max_turns,
             workspace=False,
+            check_result=arm == "mote",
         )
         answers: list[str] = []
 

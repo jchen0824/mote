@@ -135,6 +135,22 @@ def test_a_sample_passes_over_tasks_the_scorer_cannot_score_here(bench, monkeypa
         asyncio.run(bench.module.sample(bench.loaded, 2, 0))
 
 
+def test_a_sample_never_draws_a_task_of_an_earlier_report(bench, monkeypatch):
+    from personal_agent.evaluation.sheetbench_cli import tasks_in
+
+    async def score(loaded, row, workbook):
+        return workbook.startswith(b"answer")
+
+    monkeypatch.setattr(bench.module, "score", score)
+    report = bench.directory / "report.json"
+    report.write_text(json.dumps({"attempts": [{"task": "7"}, {"task": "9"}, {"task": "7"}]}))
+    used = tasks_in([report])
+    chosen, skipped = asyncio.run(bench.module.sample(bench.loaded, 1, 0, used))
+    assert ([row.id for row in chosen], skipped) == (["8-1"], [])
+    with pytest.raises(ValueError, match="Only 1 tasks"):
+        asyncio.run(bench.module.sample(bench.loaded, 2, 0, used))
+
+
 def test_the_cli_checks_which_options_go_together(tmp_path):
     from personal_agent.evaluation.sheetbench_cli import execute, parser
 
@@ -142,6 +158,7 @@ def test_the_cli_checks_which_options_go_together(tmp_path):
     for options, message in (
         (["--sample", "2"], "--sample needs --spreadsheetbench"),
         (["--sample", "2", *folder], "needs --scorer"),
+        (["--stand-in", "--exclude", "report.json"], "--exclude needs --sample"),
         (["--stand-in", *folder, "--scorer", str(tmp_path)], "does not go with --stand-in"),
     ):
         with pytest.raises(ValueError, match=message):

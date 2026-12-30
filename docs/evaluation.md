@@ -339,7 +339,10 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
   --max-turns 20 --timeout 300 --max-cost-usd 1
 ```
 
-`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. How it works:
+`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. `--arm self-check` runs
+Mote twice on each task, without (`mote-unchecked`) and with (`mote`) its instruction to check
+its own result, and leaves HUD's agent out. `--exclude REPORT ...` keeps `--sample` from drawing
+tasks of earlier reports, so a change is not tested on the tasks that inspired it. How it works:
 
 - Both arms get the same prompt, a shortened form of the benchmark's own multi-round prompt,
   and one tool, `run_python`. It runs in a container with no network that holds only the

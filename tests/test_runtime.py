@@ -38,6 +38,8 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
         assert memory.generate.phase_one_model == "configured-model"
         assert memory.generate.phase_two_model == "configured-model"
         assert memory.generate.phase_two_max_turns == 20
+        # An ordinary job is told to check its result, and still gets the older instructions.
+        assert agent.instructions == runtime.INSTRUCTIONS + runtime.CHECK_RESULT
         assert agent.output_type is (ActionEnvelope if structured else None)
         return SimpleNamespace(
             final_output=ActionEnvelope(actions=[]) if structured else "Done", interruptions=[]
@@ -83,6 +85,7 @@ def test_an_evaluation_can_bring_a_model_a_turn_limit_and_no_workspace_tools(tmp
 
     async def run(agent, prompt, *, session, run_config, max_turns):
         assert agent.model is model and agent.capabilities == [] and max_turns == 200
+        assert agent.instructions == runtime.INSTRUCTIONS
         return SimpleNamespace(final_output="Done", interruptions=[])
 
     monkeypatch.setattr(runtime.Runner, "run", run)
@@ -98,6 +101,7 @@ def test_an_evaluation_can_bring_a_model_a_turn_limit_and_no_workspace_tools(tmp
                 model=model,
                 max_turns=200,
                 workspace=False,
+                check_result=False,
             )
             assert await runner({"id": "test-job", "prompt": "Sum the column"}) == "Done"
         finally:

@@ -180,9 +180,14 @@ async def scorable(bench: Bench, row: Row) -> bool:
     return answer and not start
 
 
-async def sample(bench: Bench, count: int, seed: int) -> tuple[list[Row], list[str]]:
-    """Take the first scorable tasks of a seeded shuffle; also return the ones passed over."""
-    order = sorted(bench.rows)
+async def sample(
+    bench: Bench, count: int, seed: int, used: frozenset[str] = frozenset()
+) -> tuple[list[Row], list[str]]:
+    """Take the first scorable tasks of a seeded shuffle; also return the ones passed over.
+
+    Tasks in `used` are never drawn, so a fix is not tested on the tasks that inspired it.
+    """
+    order = sorted(set(bench.rows) - used)
     random.Random(seed).shuffle(order)
     chosen: list[Row] = []
     skipped: list[str] = []

@@ -104,6 +104,23 @@ CLI_SCHEMA: dict[str, Any] = {
 }
 
 
+INSTRUCTIONS = (
+    "Complete the assigned task and report a concise, verifiable result. "
+    "Use persistent memory for user preferences and lessons. "
+    "Prepare drafts and artifacts inside the workspace. "
+    "For requests requiring unavailable tools, explain what is pending. "
+    "When retrying interrupted work, inspect existing artifacts first."
+)
+# The first accepted brief of a revision wins and a sent message is gone, so text that goes
+# out through a tool has to be checked before the call, not at the end.
+CHECK_RESULT = (
+    " Before you finish, reopen what you produced, compare it with the request, and fix what is "
+    "wrong. For a workbook, recalculate it and read the cells back, looking for errors and "
+    "missing rows. Check a brief or message before the call that saves or sends it, because it "
+    "cannot be corrected afterwards."
+)
+
+
 def save_state(path: Path, state: BaseModel) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(state.model_dump_json())
@@ -551,6 +568,7 @@ class SandboxRunner:
         model: Model | None = None,
         max_turns: int = 20,
         workspace: bool = True,
+        check_result: bool = True,
         connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
     ):
         # A named host variable the host cannot read fails the worker at startup, not mid-job.
@@ -574,6 +592,8 @@ class SandboxRunner:
         self.max_turns = max_turns
         # False leaves the agent only its registry tools: no memory, files or shell.
         self.workspace = workspace
+        # False leaves out the instruction to check the result, to measure what it changes.
+        self.check_result = check_result
         # Read again for every job, so the operator changes connectors without a restart.
         self.connectors = connectors
 
@@ -641,13 +661,7 @@ class SandboxRunner:
                 tools=await build_tools(
                     registry, self.engine, job["id"], remote, approved=approved
                 ),
-                instructions=(
-                    "Complete the assigned task and report a concise, verifiable result. "
-                    "Use persistent memory for user preferences and lessons. "
-                    "Prepare drafts and artifacts inside the workspace. "
-                    "For requests requiring unavailable tools, explain what is pending. "
-                    "When retrying interrupted work, inspect existing artifacts first."
-                ),
+                instructions=INSTRUCTIONS + (CHECK_RESULT if self.check_result else ""),
                 capabilities=[
                     Memory(
                         generate=MemoryGenerateConfig(
