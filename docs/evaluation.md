@@ -168,7 +168,7 @@ local Environment and harness per trial and currently runs trials sequentially.
 Hosted HUD execution, capability transport, parallel trials, restart injection,
 and judged text quality remain future work. The
 [repeated-trial runner](repeated-trials.md) compares the policies across seeds with
-uncertainty; no live repeated trials have run yet.
+uncertainty and records the [live results](repeated-trials.md#live-results).
 Current briefs are observable, so this episode is not an isolated test of
 memory recall. The separate [preference memory experiment](memory-evaluation.md)
 removes the prior brief and answer from recall inputs and compares persistent
