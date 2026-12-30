@@ -572,7 +572,8 @@ def test_the_operator_saves_and_deletes_a_token_without_seeing_it(
         with pytest.raises(SystemExit, match="empty or has a character") as error:
             set_token("notes", bad)
         assert not bad.strip() or bad not in str(error.value)
-    assert command("connector", "list")[0]["token_saved_at"] is None
+    [listed] = command("connector", "list")
+    assert listed["token_saved_at"] is None and listed["sign_in"] is None
 
     set_token("notes", "wrong-token")
     with pytest.raises(SystemExit, match="cannot reach the server") as error:
@@ -718,7 +719,8 @@ def test_the_operator_signs_in_and_out(command, tmp_path, monkeypatch, account, 
     with pytest.raises(SystemExit, match="sign-in failed"):
         command("connector", "login", "notes")
     (tmp_path / "declined").unlink()
-    assert command("connector", "list")[0]["token_saved_at"] is None
+    [listed] = command("connector", "list")
+    assert listed["token_saved_at"] is None and listed["sign_in"] == "none"
     (tmp_path / "unregistered").touch()
     account.restart()
     with pytest.raises(SystemExit, match="registered by hand first"):
@@ -730,7 +732,16 @@ def test_the_operator_signs_in_and_out(command, tmp_path, monkeypatch, account, 
     assert signed_in["signed_in"] is True and "account" in signed_in["note"]
     assert command("connector", "enable", "notes")["enabled"] is True
     [listed] = command("connector", "list")
-    assert listed["token_saved_at"]
+    assert listed["token_saved_at"] and listed["sign_in"] == "active"
+    (tmp_path / "ended").touch()
+    (tmp_path / "expired").touch()
+    assert command("connector", "list")[0]["sign_in"] == "active"
+    with pytest.raises(SystemExit, match="sign-in has ended"):
+        command("connector", "check", "notes")
+    assert command("connector", "list")[0]["sign_in"] == "ended"
+    (tmp_path / "ended").unlink()
+    command("connector", "login", "notes")
+    assert command("connector", "list")[0]["sign_in"] == "active"
 
     out = command("connector", "logout", "notes")
     assert out == {"connector": "notes", "credentials_deleted": True, "revoked": True}
@@ -752,6 +763,7 @@ def test_the_operator_signs_in_and_out(command, tmp_path, monkeypatch, account, 
     with pytest.raises(SystemExit, match="sign-in failed"):
         command("connector", "login", "notes", "--no-browser")
     monkeypatch.delenv("MOTE_CREDENTIAL_KEY")
+    assert command("connector", "list")[0]["sign_in"] == "unreadable"
     with pytest.raises(SystemExit, match="Set MOTE_CREDENTIAL_KEY"):
         command("connector", "login", "notes")
 

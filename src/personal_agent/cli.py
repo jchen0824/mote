@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from . import connectors, control
 from .config import Settings
-from .runtime import SandboxRunner, check_connector, login, revoke
+from .runtime import SandboxRunner, check_connector, login, revoke, sign_in_state
 from .schema import migrate
 from .store import enqueue, list_jobs, record_answer, retry
 from .tools import ToolConfigError, load_registry, merge_registries, read_connector
@@ -131,7 +131,11 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
         # The file named by MOTE_TOOLS and the other connectors share one set of names.
         return await connectors.add(engine, config, load_registry(settings.tools_path))
     if args.action == "list":
-        return await connectors.listing(engine)
+        rows = await connectors.listing(engine)
+        for row in rows:
+            registry = await connectors.registry_of(engine, str(row["name"]))
+            row["sign_in"] = await sign_in_state(registry)
+        return rows
     if args.action == "disable":
         await connectors.disable(engine, args.name)
         return {"connector": args.name, "enabled": False}

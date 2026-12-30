@@ -265,6 +265,23 @@ async def login(registry: ToolRegistry, browser: bool = True) -> None:
         ) from None
 
 
+async def sign_in_state(registry: ToolRegistry) -> str | None:
+    """Say what is saved about a connector's sign-in, or None if it does not use one.
+
+    This asks no server, so a sign-in the provider has ended reads as active until a job
+    tries to renew it.
+    """
+    [server] = registry.servers
+    if not isinstance(server, HttpServer) or server.store is None:
+        return None
+    try:
+        status = await oauth(server).status()
+    except OAuthError:
+        # The store could not open it, most likely because the key is not set.
+        return "unreadable"
+    return {"not_authorized": "none", "authorized": "active", "expired": "ended"}[status.state]
+
+
 async def revoke(registry: ToolRegistry) -> bool:
     """Ask the provider to cancel a sign-in's tokens; return whether it did."""
     [server] = registry.servers

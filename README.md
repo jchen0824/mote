@@ -220,10 +220,12 @@ uv run personal-agent connector logout notes     # cancels the sign-in and delet
 `--no-browser` prints an address to open on another machine. After you sign in there, the last
 page does not load; paste its full address back into the terminal.
 
-Mote saves the sign-in encrypted, like a pasted token, and renews it when it expires. When the
-provider ends it, jobs run without the connector's tools and the worker logs that you need to
-run `connector login` again. The worker never opens a browser. As with a new token, grants are
-not touched: they act on whichever account you signed in with.
+Mote saves the sign-in encrypted, like a pasted token, and renews it when it expires. When
+the provider ends it, jobs run without the connector's tools and the worker logs that you
+need to run `connector login` again. `connector list` then shows `"sign_in": "ended"`. It
+asks no server, so it says `active` until a job finds out otherwise. The worker never opens
+a browser. As with a new token, grants are not touched: they act on whichever account you
+signed in with.
 
 `logout` reports `"revoked": true` when the provider confirmed it canceled the sign-in. `remove`
 deletes the sign-in without telling the provider, so run `logout` first. A provider that wants
