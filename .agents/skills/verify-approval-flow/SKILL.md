@@ -121,6 +121,8 @@ What a trace does not show:
   state, deduplication, argument allow lists and what a tool did are not in the model.
 - `enqueue` and `ingest` are not steps, so a trace starts at the first `start` or call.
 - Tests marked `untraced` replace the schema, and the triggers with it.
+  `test_tool_call_rules.py` carries the mark too: it writes jobs straight into a state, so they
+  have no steps to check.
 
 Read every result with the pstack `/statechart` skill: on a violation it tells the
 shortest path in plain words, and on a pass it draws how the job moves between states.
