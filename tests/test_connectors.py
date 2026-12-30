@@ -4,6 +4,10 @@ import asyncio
 import io
 import json
 import sys
+import threading
+import urllib.error
+import urllib.request
+import webbrowser
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -549,7 +553,7 @@ def test_only_a_remote_connector_with_one_credential_can_store_a_token(tmp_path)
         '[[provider]]\nid = "notes"\nkind = "mcp_http"\nurl = "https://a.test"\n'
         'auth = "token"\nallow = ["a"]\n'
     )
-    with pytest.raises(ToolConfigError, match="only a connector can store a token"):
+    with pytest.raises(ToolConfigError, match="only a connector can store credentials"):
         load_registry(config)
 
 
@@ -661,5 +665,175 @@ def test_a_token_stays_with_the_address_and_connector_it_was_saved_for(
                 text("SELECT count(*) FROM agent_connector_credentials")
             )
         assert count == 0
+
+    in_database(database, scenario)
+
+
+class Page(urllib.request.HTTPRedirectHandler):
+    """Follow a sign-in like a browser, but stop before the page nothing serves (port 3030)."""
+
+    landed = None
+
+    def redirect_request(self, request, response, code, message, headers, address):
+        if ":3030/" in address:
+            self.landed = address
+            return None
+        return super().redirect_request(request, response, code, message, headers, address)
+
+
+def visit(address):
+    page = Page()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), page)
+    try:
+        opener.open(address, timeout=20).close()
+    except urllib.error.HTTPError:
+        assert page.landed
+    return page.landed
+
+
+@pytest.fixture
+def account(tmp_path, monkeypatch):
+    """The fake remote server behind a connector whose operator signs in with a browser."""
+    monkeypatch.setenv("MOTE_CREDENTIAL_KEY", KEY)
+    monkeypatch.setattr(
+        webbrowser, "open", lambda url: threading.Thread(target=visit, args=(url,)).start()
+    )
+    remote = RemoteServer(tmp_path / "journal.jsonl", "unused", "sign-in")
+    remote.start()
+    remote.file = write_connector(tmp_path, url=remote.url, credential='auth = "oauth"')
+    yield remote
+    remote.stop()
+
+
+@pytest.mark.integration
+def test_the_operator_signs_in_and_out(command, tmp_path, monkeypatch, account, capsys):
+    command("connector", "add", account.file)
+    with pytest.raises(SystemExit, match="not signed in.* connector login notes"):
+        command("connector", "enable", "notes")
+    with pytest.raises(SystemExit, match='do not say auth = "token"'):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(TOKEN))
+        command("connector", "set-token", "notes")
+
+    (tmp_path / "declined").touch()
+    with pytest.raises(SystemExit, match="sign-in failed"):
+        command("connector", "login", "notes")
+    (tmp_path / "declined").unlink()
+    assert command("connector", "list")[0]["token_saved_at"] is None
+    (tmp_path / "unregistered").touch()
+    account.restart()
+    with pytest.raises(SystemExit, match="registered by hand first"):
+        command("connector", "login", "notes")
+    (tmp_path / "unregistered").unlink()
+    account.restart()
+
+    signed_in = command("connector", "login", "notes")
+    assert signed_in["signed_in"] is True and "account" in signed_in["note"]
+    assert command("connector", "enable", "notes")["enabled"] is True
+    [listed] = command("connector", "list")
+    assert listed["token_saved_at"]
+
+    out = command("connector", "logout", "notes")
+    assert out == {"connector": "notes", "credentials_deleted": True, "revoked": True}
+    assert (tmp_path / "revoked").exists()
+    out = command("connector", "logout", "notes")
+    assert out == {"connector": "notes", "credentials_deleted": False, "revoked": False}
+
+    # With no browser here, the operator opens the address elsewhere and pastes the last one.
+    def paste():
+        [address] = [
+            line for line in capsys.readouterr().err.splitlines() if line.startswith("http")
+        ]
+        return visit(address) + "\n"
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(readline=paste))
+    assert command("connector", "login", "notes", "--no-browser")["signed_in"] is True
+    assert command("connector", "check", "notes")["missing"] == []
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    with pytest.raises(SystemExit, match="sign-in failed"):
+        command("connector", "login", "notes", "--no-browser")
+    monkeypatch.delenv("MOTE_CREDENTIAL_KEY")
+    with pytest.raises(SystemExit, match="Set MOTE_CREDENTIAL_KEY"):
+        command("connector", "login", "notes")
+
+
+@pytest.mark.integration
+def test_a_job_refreshes_a_sign_in_and_goes_on_without_one_that_ended(
+    database, tmp_path, runner_for, account, monkeypatch, caplog
+):
+    async def scenario(engine):
+        next_job = runner_for(engine)
+        both = ["notes__read_note", "notes__send_note"]
+        issued = tmp_path / "issued"
+        await connectors.add(engine, read_connector(account.file), NO_TOOLS)
+        await runtime.login(await connectors.registry_of(engine, "notes"))
+        await enable(engine, "notes")
+        await control.grant(engine, "notes__send_note", None)
+        assert await next_job("first") == (both, "accepted")
+        assert len(issued.read_text().split()) == 2
+
+        (tmp_path / "expired").touch()
+        assert await next_job("refreshed") == (both, "accepted")
+        assert len(issued.read_text().split()) == 4
+
+        # The provider ended the sign-in. The worker opens no browser; the operator must.
+        opened = MagicMock()
+        with monkeypatch.context() as patch:
+            patch.setattr(webbrowser, "open", opened)
+            (tmp_path / "ended").touch()
+            (tmp_path / "expired").touch()
+            assert await next_job("ended") == ([], None)
+        opened.assert_not_called()
+        assert "connector login notes" in caplog.text
+        (tmp_path / "ended").unlink()
+        await runtime.login(await connectors.registry_of(engine, "notes"))
+        assert await next_job("signed in again") == (both, "accepted")
+        assert served(tmp_path) == ["send_note"] * 3
+
+        async with engine.connect() as connection:
+            tables = (
+                await connection.scalars(
+                    text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+                )
+            ).all()
+            dump = [
+                str((await connection.execute(text(f'SELECT t::text FROM "{table}" t'))).all())
+                for table in tables
+            ]
+        for token in issued.read_text().split():
+            for encoded in (token, token.encode().hex()):
+                assert encoded not in "".join(dump) + caplog.text
+
+    in_database(database, scenario)
+
+
+@pytest.mark.integration
+def test_the_sign_in_store_replaces_only_what_it_last_read(database, monkeypatch):
+    monkeypatch.setenv("MOTE_CREDENTIAL_KEY", KEY)
+    remote = {**NOTES, "kind": "mcp_http", "url": "https://a.test", "auth": "oauth"}
+    del remote["command"]
+
+    async def scenario(engine):
+        await connectors.add(engine, remote, NO_TOOLS)
+        store = connectors.CredentialStore(engine, "notes", "https://a.test")
+        assert await store.get("k") is None
+        first = [store.compare_and_set("k", None, value, None) for value in ("a", "b")]
+        assert sorted(await asyncio.gather(*first)) == [False, True]
+        held = await store.get("k")
+        renewals = [store.compare_and_set("k", held, value, None) for value in ("c", "d")]
+        assert sorted(await asyncio.gather(*renewals)) == [False, True]
+        assert await store.compare_and_set("k", "stale", None, None) is False
+
+        assert await store.compare_and_set("short", None, "x", 0) is True
+        assert await store.get("short") is None
+        assert await store.compare_and_set("short", None, "y", 60) is True
+        assert await store.get("short") == "y"
+
+        # A value sealed with another key counts as absent, so signing in again replaces it.
+        monkeypatch.setenv("MOTE_CREDENTIAL_KEY", "cd" * 32)
+        assert await store.get("k") is None
+        assert await store.compare_and_set("k", None, "new", None) is True
+        assert await store.get("k") == "new"
+        assert await store.compare_and_set("k", "new", None, None) is True
+        assert await store.get("k") is None
 
     in_database(database, scenario)

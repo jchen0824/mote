@@ -5,6 +5,7 @@ import logging
 import os
 import shlex
 import signal
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -49,7 +50,17 @@ from agents.sandbox.sandboxes.docker import (
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
-from mcp.client.oauth import BearerAuth
+from mcp.client.oauth import (
+    AuthorizationHandler,
+    AuthorizationRequiredError,
+    BearerAuth,
+    Challenge,
+    OAuthApp,
+    OAuthError,
+    PreRegistrationRequiredError,
+    UserAuth,
+    authorize_in_browser,
+)
 from mcp.types import Tool as McpTool
 from openai.types.responses.response_prompt_param import ResponsePromptParam
 from pydantic import BaseModel
@@ -174,13 +185,95 @@ def mcp_client(server: McpServer) -> Client:
         # The SDK follows a redirect only within the URL's origin, so the token cannot be
         # sent to another host. A network error fails one call instead of the whole job.
         token = server.token or next(iter(variables.values()), None)
+        auth: UserAuth | BearerAuth | None = BearerAuth(token) if token is not None else None
+        if server.store is not None:
+            # Without a handler, a job that needs a new sign-in gets an error, not a browser.
+            auth = oauth(server)
         return Client(
             server.url,
-            auth=BearerAuth(token) if token is not None else None,
+            auth=auth,
             read_timeout_seconds=MCP_TIMEOUT_S,
             keep_open_on_network_error=True,
         )
     raise TypeError(f"Unknown MCP server type {type(server).__name__}")
+
+
+# Nothing listens here: with no browser on this machine, the operator pastes the address back.
+PASTED_REDIRECT = "http://127.0.0.1:3030/{issuer_hash}/callback"
+
+
+def oauth(
+    server: HttpServer, handler: AuthorizationHandler | None = None, redirect: str | None = None
+) -> UserAuth:
+    """The sign-in of one connector. The SDK reads and refreshes its tokens in our store."""
+    if server.store is None:
+        raise ToolConfigError(
+            f'connector {server.provider!r}: its settings do not say auth = "oauth"'
+        )
+    app = OAuthApp("Mote", store=server.store, redirect_uri=redirect, authorization_handler=handler)
+    return app.auth(server.url, user_id="local")
+
+
+async def authorize_by_paste(auth: UserAuth, challenge: Challenge | None = None) -> None:
+    """Sign in with a browser on another machine."""
+    request = await auth.start_authorization(challenge)
+    print(
+        f"Open this address in a browser and sign in:\n\n{request.url}\n\n"
+        "The last page will not load. Paste its full address here:",
+        file=sys.stderr,
+    )
+    address = await asyncio.to_thread(sys.stdin.readline)
+    await auth.finish_authorization(address.strip())
+
+
+def only_server(registry: ToolRegistry) -> HttpServer:
+    [server] = registry.servers
+    if not isinstance(server, HttpServer):
+        raise ToolConfigError(f"connector {server.provider!r}: only a remote server has a sign-in")
+    return server
+
+
+def our_error(error: BaseException) -> CredentialError | None:
+    """Find the reason our store refused, which the SDK keeps as the cause of its own error."""
+    cause: BaseException | None = unwrap_group(error)
+    while cause is not None and not isinstance(cause, CredentialError):
+        cause = cause.__cause__
+    return cause
+
+
+async def login(registry: ToolRegistry, browser: bool = True) -> None:
+    """Sign in to one connector's server and save the tokens."""
+    server = only_server(registry)
+    auth = (
+        oauth(server, authorize_in_browser)
+        if browser
+        else oauth(server, authorize_by_paste, PASTED_REDIRECT)
+    )
+    try:
+        await auth.authorize()
+    except PreRegistrationRequiredError as error:
+        raise ToolConfigError(
+            f"connector {server.provider!r}: {error.issuer!r} wants Mote to be registered by hand "
+            "first, which is not supported yet"
+        ) from None
+    except OAuthError as error:
+        if reason := our_error(error):
+            raise reason from None
+        # A server can write part of this message, so show it with control characters escaped.
+        raise ToolConfigError(
+            f"connector {server.provider!r}: sign-in failed ({str(error)!r})"
+        ) from None
+
+
+async def revoke(registry: ToolRegistry) -> bool:
+    """Ask the provider to cancel a sign-in's tokens; return whether it did."""
+    [server] = registry.servers
+    if not isinstance(server, HttpServer) or server.store is None:
+        return False
+    try:
+        return await oauth(server).delete_tokens()
+    except OAuthError:
+        return False
 
 
 async def connect_server(
@@ -190,6 +283,21 @@ async def connect_server(
     if isinstance(server, HttpServer) and server.token is not None:
         # Fail here, where the reason is still ours; the MCP SDK would wrap it.
         await server.token()
+    try:
+        return await list_tools(stack, server)
+    except Exception as error:
+        if reason := our_error(error):
+            raise reason from None
+        needs_sign_in = isinstance(unwrap_group(error), AuthorizationRequiredError)
+        if needs_sign_in and isinstance(server, HttpServer) and server.store is not None:
+            raise CredentialError(
+                f"connector {server.provider!r}: not signed in, or the sign-in has ended. "
+                f"Run `personal-agent connector login {server.provider}`"
+            ) from None
+        raise
+
+
+async def list_tools(stack: AsyncExitStack, server: McpServer) -> tuple[Client, dict[str, McpTool]]:
     client = await stack.enter_async_context(mcp_client(server))
     offered: dict[str, McpTool] = {}
     cursor = None

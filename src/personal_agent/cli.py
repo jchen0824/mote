@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from . import connectors, control
 from .config import Settings
-from .runtime import SandboxRunner, check_connector
+from .runtime import SandboxRunner, check_connector, login, revoke
 from .schema import migrate
 from .store import enqueue, list_jobs, record_answer, retry
 from .tools import ToolConfigError, load_registry, merge_registries, read_connector
@@ -78,6 +78,15 @@ def parser() -> argparse.ArgumentParser:
         metavar="CHANGE_ID",
         help="Accept the changed tool definitions that `connector check` showed with this id",
     )
+    sign_in = connector.add_parser(
+        "login", help="Sign in to a connector's server with a browser and save the tokens"
+    )
+    sign_in.add_argument("name")
+    sign_in.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Print the address to open elsewhere, and paste the resulting address back",
+    )
     for action, purpose in (
         ("check", "Start the server once and compare its tools with the settings"),
         ("disable", "Stop offering a connector's tools from the next job on"),
@@ -132,9 +141,21 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     if args.action == "set-token":
         await connectors.set_token(engine, args.name, read_token())
         return {"connector": args.name, "token_saved": True}
+    if args.action == "login":
+        await login(await connectors.registry_of(engine, args.name), not args.no_browser)
+        return {
+            "connector": args.name,
+            "signed_in": True,
+            "note": "Grants for this connector's tools act on the account you signed in with",
+        }
     if args.action == "logout":
+        revoked_by_provider = await revoke(await connectors.registry_of(engine, args.name))
         deleted = await connectors.logout(engine, args.name)
-        return {"connector": args.name, "credentials_deleted": deleted}
+        return {
+            "connector": args.name,
+            "credentials_deleted": deleted,
+            "revoked": revoked_by_provider,
+        }
     report, definitions = await check_connector(await connectors.registry_of(engine, args.name))
     if args.action == "enable":
         if report["missing"]:

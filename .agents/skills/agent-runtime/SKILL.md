@@ -57,7 +57,9 @@ reaches the model belongs in `runtime.tool_definition`.
 
 A connector's stored token reaches the runtime as a lookup, `HttpServer.token`, and never as a
 value in the registry. Call it for each request, keep `CredentialError` messages free of the
-value, and treat an unusable token like a server that is down.
+value, and treat an unusable token like a server that is down. A sign-in reaches it as
+`HttpServer.store`. Never give the SDK an authorization handler in a job: only `login` may
+start a sign-in, because a job has no operator to approve one.
 
 A `host_cli` provider is the same path for a command the sandbox cannot run, because
 its network is off. The host runs the provider's fixed `argv` with

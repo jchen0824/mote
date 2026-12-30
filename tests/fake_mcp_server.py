@@ -1,7 +1,8 @@
 """A fake MCP server for the proxy-tool tests. It records what it is asked to do.
 
 Run as `python fake_mcp_server.py JOURNAL` for stdio, or with a PORT after it to serve
-HTTP on this machine to callers that send MOTE_TEST_TOKEN as their bearer token.
+HTTP on this machine to callers that send MOTE_TEST_TOKEN as their bearer token. With
+`sign-in` after the port, callers sign in with a browser instead: see `fake_sign_in.py`.
 
 The journal is JSON lines: one entry for the process environment it was started with,
 then one per tool call. It records the names of the host variables it received and the
@@ -17,9 +18,10 @@ import os
 import sys
 from pathlib import Path
 
+from fake_sign_in import SignIn
 from mcp.server import MCPServer
 from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from pydantic import AnyHttpUrl
 
 JOURNAL = Path(sys.argv[1])
@@ -40,6 +42,21 @@ def build() -> MCPServer:
     if PORT is None:
         return MCPServer(name="fake-notes", version="0.0.1")
     address = AnyHttpUrl(f"http://127.0.0.1:{PORT}/mcp")
+    if sys.argv[3:] == ["sign-in"]:
+        return MCPServer(
+            name="fake-notes",
+            version="0.0.1",
+            auth_server_provider=SignIn(JOURNAL.parent),
+            auth=AuthSettings(
+                issuer_url=AnyHttpUrl(f"http://127.0.0.1:{PORT}"),
+                resource_server_url=address,
+                validate_token_resource=True,
+                client_registration_options=ClientRegistrationOptions(
+                    enabled=not JOURNAL.with_name("unregistered").exists()
+                ),
+                revocation_options=RevocationOptions(enabled=True),
+            ),
+        )
     return MCPServer(
         name="fake-notes",
         version="0.0.1",

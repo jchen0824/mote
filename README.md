@@ -202,8 +202,32 @@ must both have. A copy of the database does not reveal it; someone who controls 
 machine can still read it. The encryption also covers the connector's name and address, so a
 changed address cannot be sent the old token. If you lose or change the key, save each token
 again. `connector list` shows when a token was saved, never its value, and `remove` deletes it.
-`logout` does not cancel the token at the provider. Only connectors can store a token; a
+`logout` does not cancel a pasted token at the provider. Only connectors can store a token; a
 server in the `MOTE_TOOLS` file cannot.
+
+### Sign in with a browser
+
+Many remote servers have you sign in instead of pasting a token. Write `auth = "oauth"`, set
+`MOTE_CREDENTIAL_KEY` as above, and sign in once:
+
+```sh
+uv run personal-agent connector add notes.toml
+uv run personal-agent connector login notes      # opens your browser; --no-browser if there is none
+uv run personal-agent connector enable notes
+uv run personal-agent connector logout notes     # cancels the sign-in and deletes it
+```
+
+`--no-browser` prints an address to open on another machine. After you sign in there, the last
+page does not load; paste its full address back into the terminal.
+
+Mote saves the sign-in encrypted, like a pasted token, and renews it when it expires. When the
+provider ends it, jobs run without the connector's tools and the worker logs that you need to
+run `connector login` again. The worker never opens a browser. As with a new token, grants are
+not touched: they act on whichever account you signed in with.
+
+`logout` reports `"revoked": true` when the provider confirmed it canceled the sign-in. `remove`
+deletes the sign-in without telling the provider, so run `logout` first. A provider that wants
+each app registered by hand is not supported yet; `login` says so.
 
 ## Host CLI tools
 

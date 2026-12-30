@@ -13,9 +13,10 @@ whose definition no longer matches. Only the operator's CLI writes these tables.
 
 import json
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import timedelta
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     Boolean,
@@ -36,10 +37,20 @@ from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .control import grants
-from .credentials import CredentialError, seal, unseal
+from .credentials import CredentialError, UnreadableCredentialError, seal, unseal
 from .store import approvals, paused_runs, storable_object
-from .tools import HttpServer, ToolConfigError, ToolRegistry, connector_registry, merge_registries
+from .tools import (
+    HttpServer,
+    McpServer,
+    ToolConfigError,
+    ToolRegistry,
+    connector_registry,
+    merge_registries,
+)
 from .worker import WORKSPACE_LOCK
+
+if TYPE_CHECKING:
+    from mcp.client.oauth import StoreKey
 
 metadata = MetaData()
 connectors = Table(
@@ -67,8 +78,10 @@ credentials = Table(
     Column("key", String, primary_key=True),
     Column("sealed", LargeBinary, nullable=False),
     Column("saved_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    # Set only on what a sign-in saves while it waits for the operator.
+    Column("expires_at", DateTime(timezone=True)),
 )
-# The `key` of a bearer token the operator pasted.
+# The `key` of a bearer token the operator pasted. A sign-in uses the MCP SDK's own keys.
 TOKEN = "token"
 
 
@@ -82,15 +95,84 @@ def _resolved(
     return replace(registry, servers=servers)
 
 
-def _with_tokens(engine: AsyncEngine, registry: ToolRegistry) -> ToolRegistry:
-    """Tell each server that uses a stored token how to look it up."""
-    servers = tuple(
-        replace(server, token=partial(stored_token, engine, server.provider, server.url))
-        if isinstance(server, HttpServer) and server.stored_token
-        else server
-        for server in registry.servers
-    )
-    return replace(registry, servers=servers)
+@dataclass(frozen=True)
+class CredentialStore:
+    """Where the MCP SDK keeps one connector's sign-in: its `OAuthStore`, sealed in PostgreSQL."""
+
+    engine: AsyncEngine
+    connector: str
+    url: str
+
+    def _open(self, sealed: bytes | None, key: str) -> str | None:
+        if sealed is None:
+            return None
+        try:
+            return unseal(sealed, self.connector, self.url, key)
+        except UnreadableCredentialError:
+            # As if it were absent, so that signing in again replaces it.
+            return None
+
+    async def get(self, key: "StoreKey", /) -> str | None:
+        name = str(key)
+        async with self.engine.connect() as connection:
+            sealed = await connection.scalar(
+                select(credentials.c.sealed).where(
+                    credentials.c.connector == self.connector,
+                    credentials.c.key == name,
+                    credentials.c.expires_at.is_(None) | (credentials.c.expires_at > func.now()),
+                )
+            )
+        return self._open(sealed, name)
+
+    async def compare_and_set(
+        self, key: "StoreKey", expected: str | None, value: str | None, ttl: int | None, /
+    ) -> bool:
+        """Replace a value only if it is still `expected`, so two refreshes cannot both win."""
+        name = str(key)
+        row = (credentials.c.connector == self.connector) & (credentials.c.key == name)
+        async with self.engine.begin() as connection:
+            await connection.execute(
+                delete(credentials).where(
+                    credentials.c.connector == self.connector,
+                    credentials.c.expires_at <= func.now(),
+                )
+            )
+            sealed = await connection.scalar(
+                select(credentials.c.sealed).where(row).with_for_update()
+            )
+            if self._open(sealed, name) != expected:
+                return False
+            if value is None:
+                await connection.execute(delete(credentials).where(row))
+                return True
+            values = {
+                "sealed": seal(value, self.connector, self.url, name),
+                "saved_at": func.now(),
+                "expires_at": None if ttl is None else func.now() + timedelta(seconds=ttl),
+            }
+            if sealed is not None:
+                await connection.execute(update(credentials).where(row).values(**values))
+                return True
+            added = await connection.execute(
+                insert(credentials)
+                .values(connector=self.connector, key=name, **values)
+                .on_conflict_do_nothing()
+            )
+            return added.rowcount == 1
+
+
+def _with_credentials(engine: AsyncEngine, registry: ToolRegistry) -> ToolRegistry:
+    """Tell each server that uses stored credentials where to find them."""
+
+    def reach(server: McpServer) -> McpServer:
+        if not isinstance(server, HttpServer) or server.auth is None:
+            return server
+        if server.auth == "token":
+            lookup = partial(stored_token, engine, server.provider, server.url)
+            return replace(server, token=lookup)
+        return replace(server, store=CredentialStore(engine, server.provider, server.url))
+
+    return replace(registry, servers=tuple(map(reach, registry.servers)))
 
 
 async def stored_token(engine: AsyncEngine, name: str, url: str) -> str:
@@ -115,7 +197,7 @@ async def stored_token(engine: AsyncEngine, name: str, url: str) -> str:
 async def set_token(engine: AsyncEngine, name: str, token: str) -> None:
     """Save or replace a connector's token. Every request after this uses it."""
     [server] = (await registry_of(engine, name)).servers
-    if not isinstance(server, HttpServer) or not server.stored_token:
+    if not isinstance(server, HttpServer) or server.auth != "token":
         raise ToolConfigError(f'connector {name!r}: its settings do not say auth = "token"')
     # The address is part of what is sealed, so the token opens for this server only.
     values = {"sealed": seal(token, name, server.url, TOKEN), "saved_at": func.now()}
@@ -148,7 +230,7 @@ async def load(engine: AsyncEngine, enabled: bool | None = True) -> ToolRegistry
         query = query.where(connectors.c.enabled == enabled)
     async with engine.connect() as connection:
         rows = (await connection.execute(query)).all()
-    return merge_registries(_with_tokens(engine, _resolved(*row)) for row in rows)
+    return merge_registries(_with_credentials(engine, _resolved(*row)) for row in rows)
 
 
 async def registry_of(engine: AsyncEngine, name: str) -> ToolRegistry:
@@ -163,7 +245,7 @@ async def registry_of(engine: AsyncEngine, name: str) -> ToolRegistry:
         ).one_or_none()
     if row is None:
         raise ValueError(f"Unknown connector {name!r}")
-    return _with_tokens(engine, _resolved(name, *row))
+    return _with_credentials(engine, _resolved(name, *row))
 
 
 async def listing(engine: AsyncEngine) -> list[dict[str, object]]:
@@ -172,7 +254,8 @@ async def listing(engine: AsyncEngine) -> list[dict[str, object]]:
             select(connectors, credentials.c.saved_at.label("token_saved_at"))
             .outerjoin(
                 credentials,
-                (credentials.c.connector == connectors.c.name) & (credentials.c.key == TOKEN),
+                (credentials.c.connector == connectors.c.name)
+                & ((credentials.c.key == TOKEN) | credentials.c.key.like("%/tokens/%")),
             )
             .order_by(connectors.c.name)
         )
