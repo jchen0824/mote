@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from agents import Agent, ModelBehaviorError, Runner, SQLiteSession, function_tool
 from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.tool_context import ToolContext
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -240,6 +241,57 @@ def test_a_resumed_tool_uses_its_approval_once(database):
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_the_sdk_runs_a_repeated_call_id_once_and_asks_again_only_in_a_new_run(approve):
+    """The approval flow's docs rely on this: rerun it when the Agents SDK changes.
+
+    Within one run, resumed or not, the SDK answers an identical repeat from its history and
+    fails the run when the repeat has other arguments. Mote's tool never sees either. Only a
+    new run of the job, such as a retry, can pause again under an id used before.
+    """
+
+    async def scenario(after_the_decision):
+        ran = []
+
+        @function_tool(needs_approval=True)
+        def post(text: str) -> str:
+            ran.append(text)
+            return "posted"
+
+        def asks(text):
+            return [function_call("post", {"text": text}, call_id="call_1")]
+
+        script = [asks("a")]
+        for text in after_the_decision:
+            script.append([assistant_message("Done.")] if text is None else asks(text))
+        agent = Agent(name="poster", tools=[post], model=ScriptedModel(script))
+        session = SQLiteSession("job")
+        state = (await Runner.run(agent, "Post it.", session=session)).to_state()
+        [asked] = state.get_interruptions()
+        if approve:
+            state.approve(asked)
+        else:
+            state.reject(asked)
+
+        def new_run():
+            return Runner.run(agent, "Try again.", session=session)
+
+        return await Runner.run(agent, state, session=session), ran, new_run
+
+    async def every_case():
+        once = ["a"] if approve else []
+        result, ran, _ = await scenario(["a", None])
+        assert (result.final_output, result.interruptions, ran) == ("Done.", [], once)
+        with pytest.raises(ModelBehaviorError, match="reused a completed tool call ID"):
+            await scenario(["b", None])
+        for text in ("a", "b"):
+            _, ran, new_run = await scenario([None, text])
+            assert len((await new_run()).interruptions) == 1
+            assert ran == once
+
+    asyncio.run(every_case())
 
 
 def test_one_pause_cannot_hold_a_call_id_twice():
