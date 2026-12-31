@@ -768,6 +768,67 @@ def test_the_operator_signs_in_and_out(command, tmp_path, monkeypatch, account, 
         command("connector", "login", "notes")
 
 
+class Terminal(io.StringIO):
+    """What the operator types, in a terminal."""
+
+    def isatty(self):
+        return True
+
+
+@pytest.mark.integration
+def test_an_ended_sign_in_is_offered_again_where_the_operator_looks(
+    command, tmp_path, monkeypatch, account, capsys
+):
+    def run(*arguments, typed=None):
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdin", io.StringIO("y\n") if typed is None else Terminal(typed))
+            for stream in (sys.stdout, sys.stderr):
+                patch.setattr(stream, "isatty", lambda: typed is not None)
+            patch.setattr(sys, "argv", ["personal-agent", *arguments])
+            cli.main()
+        return capsys.readouterr()
+
+    def state():
+        return command("connector", "list")[0]["sign_in"]
+
+    def end():
+        (tmp_path / "ended").touch()
+        (tmp_path / "expired").touch()
+        with pytest.raises(SystemExit, match="sign-in has ended"):
+            command("connector", "check", "notes")
+        (tmp_path / "ended").unlink()
+
+    command("connector", "add", account.file)
+    command("connector", "login", "notes")
+    command("connector", "enable", "notes")
+    capsys.readouterr()
+    assert run("jobs", typed="y\n").err == ""
+
+    # A script gets the notice on stderr, and nothing reads its input or opens a browser.
+    end()
+    told = run("jobs")
+    assert json.loads(told.out) == []
+    assert "sign-in to 'notes' has ended" in told.err and "connector login notes" in told.err
+    assert "[y/N]" not in told.err and state() == "ended"
+
+    # Saying no, or a sign-in that fails, still saves the task.
+    told = run("enqueue", "first", typed="\n")
+    assert "[y/N]" in told.err and "connector login notes" in told.err and state() == "ended"
+    (tmp_path / "declined").touch()
+    assert "sign-in failed" in run("enqueue", "second", typed="y\n").err
+    (tmp_path / "declined").unlink()
+    assert [job["prompt"] for job in json.loads(run("jobs").out)] == ["first", "second"]
+
+    assert "Signed in to 'notes'" in run("enqueue", "third", typed="y\n").err
+    assert state() == "active"
+
+    # A connector that is off costs a job nothing, so its sign-in is not worth a question.
+    end()
+    command("connector", "disable", "notes")
+    capsys.readouterr()
+    assert run("jobs", typed="y\n").err == ""
+
+
 @pytest.mark.integration
 def test_a_job_refreshes_a_sign_in_and_goes_on_without_one_that_ended(
     database, tmp_path, runner_for, account, monkeypatch, caplog
