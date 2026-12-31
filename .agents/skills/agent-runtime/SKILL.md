@@ -63,9 +63,10 @@ start a sign-in, because a job has no operator to approve one.
 
 A skill from `plugins.py` reaches the model as a name and description in its instructions, and
 as files in the sandbox once it calls `load_skill`. The workspace outlives the job, so keep
-replacing a loaded copy with the stored files, and keep emptying `runtime.SKILLS_DIR` before a
-new run: otherwise a disabled skill, or one the agent edited, comes back. A resumed run keeps its
-copies. `StoredSkills.load_skill` must answer an unknown name instead of raising, because an
+replacing a loaded copy with the stored files, and keep calling `clear_skills` before a new run:
+otherwise a disabled skill, or one the agent edited, comes back. Each job's copies are in its own
+folder under `runtime.SKILLS_DIR`. Those of a paused job stay, because other jobs run while it
+waits. `StoredSkills.load_skill` must answer an unknown name instead of raising, because an
 exception there fails the job and stops the worker. Skills are instructions, never permission:
 do not let anything in a plugin change a grant, an approval or the registry.
 

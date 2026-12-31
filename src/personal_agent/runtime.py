@@ -6,7 +6,15 @@ import os
 import shlex
 import signal
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -51,6 +59,7 @@ from agents.sandbox.capabilities import (
 )
 from agents.sandbox.config import MemoryGenerateConfig
 from agents.sandbox.entries import Dir, File
+from agents.sandbox.errors import ExecNonZeroError
 from agents.sandbox.sandboxes.docker import (
     DockerSandboxClient,
     DockerSandboxClientOptions,
@@ -84,7 +93,7 @@ from .credentials import CredentialError
 from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
 from .plugins import Skill, SkillLibrary
-from .store import paused_run
+from .store import paused_jobs, paused_run
 from .tools import (
     NO_TOOLS,
     HostCommand,
@@ -591,6 +600,20 @@ class StoredSkills(LazySkillSource):
         return {"status": "loaded", "skill_name": skill_name, "path": folder.as_posix()}
 
 
+async def clear_skills(sandbox: BaseSandboxSession, keep: Collection[str]) -> None:
+    """Remove the skill copies earlier jobs left, except those of the jobs in `keep`."""
+    if not keep:
+        await sandbox.rm(SKILLS_DIR, recursive=True)
+        return
+    root = Path(sandbox.state.manifest.root, SKILLS_DIR).as_posix()
+    kept = [part for job_id in sorted(keep) for part in ("!", "-name", job_id)]
+    script = 'test ! -e "$0" || exec find "$0" -mindepth 1 -maxdepth 1 "$@" -exec rm -rf -- {} +'
+    command = ("sh", "-c", script, root, *kept)
+    result = await sandbox.exec(*command, shell=False)
+    if not result.ok():
+        raise ExecNonZeroError(result, command=command)
+
+
 class SandboxRunner:
     def __init__(
         self,
@@ -700,7 +723,9 @@ class SandboxRunner:
                 capabilities = [Memory(generate=memory), Filesystem(), Shell()]
             if self.skills is not None and (skills := await self.skills.index()):
                 source = StoredSkills(skills=skills, read=self.skills.files)
-                capabilities.append(Skills(lazy_from=source, skills_path=SKILLS_DIR))
+                capabilities.append(
+                    Skills(lazy_from=source, skills_path=f"{SKILLS_DIR}/{job['id']}")
+                )
             agent = SandboxAgent(
                 name="Personal assistant",
                 model=task_model,
@@ -747,9 +772,10 @@ class SandboxRunner:
             try:
                 async with sandbox:
                     if self.skills is not None and paused is None:
-                        # Drop what earlier jobs loaded, so a disabled skill is gone. A resumed
-                        # run keeps its copies, because it may be halfway through one.
-                        await sandbox.rm(SKILLS_DIR, recursive=True)
+                        # Drop what earlier jobs loaded, so a disabled skill is gone. A paused
+                        # job keeps its copies, because it may be halfway through one.
+                        waiting = await paused_jobs(self.engine) if self.resumable else ()
+                        await clear_skills(sandbox, waiting)
                     result = await Runner.run(
                         agent,
                         start,

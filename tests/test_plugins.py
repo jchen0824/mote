@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -12,10 +13,11 @@ from agents.testing import ModelStep, ScriptedModel, assistant_message, function
 from docker import from_env
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import cli, plugins, runtime
+from personal_agent import cli, control, plugins, runtime
 from personal_agent.config import Settings
 from personal_agent.plugins import PluginError, read_plugin
 from personal_agent.store import enqueue
+from personal_agent.tools import BUILTIN_SPECS, DEFAULT_TOOLS, ToolRegistry
 from personal_agent.worker import run_once
 
 
@@ -31,6 +33,14 @@ def write_plugin(root, **manifest):
     (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
     (root / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "travel", **manifest}))
     return root
+
+
+def remove_containers(workspace):
+    with closing(from_env()) as docker:
+        for container in docker.containers.list(
+            all=True, filters={"label": f"personal-agent.workspace={workspace}"}
+        ):
+            container.remove(force=True)
 
 
 def test_a_plugin_is_read_with_what_mote_does_not_use_named(tmp_path):
@@ -167,7 +177,8 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
     skill = write_skill(root / "skills/plan-trip")
     (skill / "cost.py").write_text("print('cost', 6 * 7)\n")
     workspace = tmp_path / "workspace"
-    copy = f"{runtime.SKILLS_DIR}/travel/plan-trip"
+    # Each job's copies are in a folder of its own, named by the job.
+    enter = f"cd {runtime.SKILLS_DIR}/*/travel/plan-trip"
 
     async def scenario():
         engine = create_async_engine(database)
@@ -185,7 +196,7 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
                 model=model,
                 skills=plugins.SkillLibrary(engine),
             )
-            await enqueue(engine, key, datetime.now(UTC), key)
+            job_id = await enqueue(engine, key, datetime.now(UTC), key)
             assert await run_once(engine, runner) == "completed"
             model.assert_complete()
             seen = [
@@ -193,7 +204,7 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
                 for item in model.last_call.input
                 if item.get("type") == "function_call_output"
             ]
-            return model.last_call, seen
+            return model.last_call, seen, f"{runtime.SKILLS_DIR}/{job_id}/travel/plan-trip"
 
         def shell(command):
             return "exec_command", {"cmd": command}
@@ -201,18 +212,18 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
         load = ("load_skill", {"skill_name": "travel:plan-trip"})
         try:
             await plugins.add(engine, read_plugin(root))
-            call, _ = await job("off")
+            call, *_ = await job("off")
             assert "plan-trip" not in call.system_instructions
             assert "load_skill" not in {tool.name for tool in call.tools}
 
             await plugins.set_enabled(engine, "travel", True)
-            call, seen = await job(
+            call, seen, copy = await job(
                 "on",
                 ("load_skill", {"skill_name": "invented"}),
                 load,
-                shell(f"python {copy}/cost.py && echo 'print(0)' > {copy}/cost.py"),
+                shell(f"{enter} && python cost.py && echo 'print(0)' > cost.py"),
                 load,
-                shell(f"cat {copy}/cost.py"),
+                shell(f"{enter} && cat cost.py"),
             )
             assert (
                 f"- travel:plan-trip: Use when a trip needs a plan. (file: {copy})"
@@ -225,7 +236,7 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
             assert "6 * 7" in seen[4]
 
             await plugins.set_enabled(engine, "travel", False)
-            call, seen = await job("off-again", shell(f"ls {runtime.SKILLS_DIR}"))
+            call, seen, _ = await job("off-again", shell(f"ls {runtime.SKILLS_DIR}"))
             assert "plan-trip" not in call.system_instructions
             assert "No such file" in seen[0]
         finally:
@@ -234,8 +245,97 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
     try:
         asyncio.run(scenario())
     finally:
-        with closing(from_env()) as docker:
-            for container in docker.containers.list(
-                all=True, filters={"label": f"personal-agent.workspace={workspace}"}
-            ):
-                container.remove(force=True)
+        remove_containers(workspace)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("RUN_SANDBOX_TESTS") != "1",
+    reason="Set RUN_SANDBOX_TESTS=1 with Docker running and python:3.12-slim available",
+)
+def test_a_paused_job_finds_its_skill_after_another_job_ran(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
+    monkeypatch.setattr(runtime, "Memory", lambda **_: runtime.Shell())
+    root = write_plugin(tmp_path / "travel")
+    skill = write_skill(root / "skills/plan-trip")
+    (skill / "cost.py").write_text("print('cost', 6 * 7)\n")
+    workspace = tmp_path / "workspace"
+    save_brief = replace(BUILTIN_SPECS["save_brief"], approval="always")
+    guarded = ToolRegistry(
+        tuple(save_brief if spec.name == "save_brief" else spec for spec in DEFAULT_TOOLS.specs)
+    )
+    load = function_call("load_skill", {"skill_name": "travel:plan-trip"}, call_id="load")
+    look = function_call(
+        "exec_command", {"cmd": f"find {runtime.SKILLS_DIR} -name cost.py"}, call_id="look"
+    )
+    use = function_call(
+        "exec_command",
+        {"cmd": f"python $(find {runtime.SKILLS_DIR} -name cost.py)"},
+        call_id="use",
+    )
+    brief = function_call(
+        "save_brief", {"text": "Status\nPending.\nOwner\nNot specified."}, call_id="brief"
+    )
+    done = ModelStep(output=[assistant_message("Done.")])
+
+    async def scenario():
+        engine = create_async_engine(database)
+
+        async def run(*steps):
+            """Run the next job in a new worker; return its status and its tools' answers."""
+            model = ScriptedModel(list(steps))
+            runner = runtime.SandboxRunner(
+                Settings(database, workspace, "scripted", "python:3.12-slim"),
+                engine,
+                tools=guarded,
+                model=model,
+                skills=plugins.SkillLibrary(engine),
+            )
+            status = await run_once(engine, runner)
+            model.assert_complete()
+            return status, {
+                item["call_id"]: str(item["output"])
+                for item in model.last_call.input
+                if item.get("type") == "function_call_output"
+            }
+
+        try:
+            await plugins.add(engine, read_plugin(root))
+            await plugins.set_enabled(engine, "travel", True)
+            goal = await control.create_goal(
+                engine, "meeting-1", "Keep the brief current", ["Status", "Owner"]
+            )
+            event = control.EventInput(
+                key="changed",
+                source="calendar",
+                resource_id="meeting-1",
+                revision=1,
+                starts_at=datetime(2030, 1, 2, 4, tzinfo=UTC),
+            )
+            await control.ingest(engine, goal, event)
+            assert (await run([load], [brief]))[0] == "waiting_approval"
+
+            # Two jobs start and finish while the first one waits. The second finds only the
+            # waiting job's copy, not the one its predecessor loaded.
+            await enqueue(engine, "Another task", datetime.now(UTC), "other")
+            assert (await run([load], done))[0] == "completed"
+            await enqueue(engine, "A third task", datetime.now(UTC), "third")
+            status, seen = await run([look], done)
+            assert (status, seen["look"].count("cost.py")) == ("completed", 1)
+
+            [request] = await control.list_approvals(engine)
+            await control.decide_approval(engine, request["id"], approve=False)
+            status, seen = await run([use], done)
+            assert status == "completed"
+            assert "cost 42" in seen["use"]
+
+            # With nothing paused, the next job starts with no copies at all.
+            await enqueue(engine, "A last task", datetime.now(UTC), "last")
+            assert "cost.py" not in (await run([look], done))[1]["look"]
+        finally:
+            await engine.dispose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        remove_containers(workspace)

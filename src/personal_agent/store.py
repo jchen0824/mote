@@ -170,6 +170,12 @@ async def retry(engine: AsyncEngine, job_id: str) -> None:
             raise ValueError("Retry requires an existing failed job")
 
 
+async def paused_jobs(engine: AsyncEngine) -> frozenset[str]:
+    """The jobs with a saved run, whether they still wait for a decision or can resume."""
+    async with engine.connect() as connection:
+        return frozenset(await connection.scalars(select(paused_runs.c.job_id)))
+
+
 async def paused_run(engine: AsyncEngine, job_id: str) -> Resume | None:
     async with engine.connect() as connection:
         saved = (
