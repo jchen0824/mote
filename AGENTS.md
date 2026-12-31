@@ -237,7 +237,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   still go through `invoke_tool`. `spreadsheetbench.py` runs SpreadsheetBench tasks the same
   way on this machine, in containers without network. Each benchmark's own grader scores both
   arms, and the answer workbook stays out of the agent's container; never add our own answer
-  check.
+  check. `harbor.py` runs Harbor benchmarks in the same way: a task's tests enter its container
+  only after the agent has finished.
 - `scripts/`: deterministic developer checks. `.github/workflows/ci.yml` invokes
   the same Make targets. CI runs checks; GitHub branch rules make them merge gates.
 - `tests/`: ordinary tests plus explicitly marked PostgreSQL/Docker integration tests.

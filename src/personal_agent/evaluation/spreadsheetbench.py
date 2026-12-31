@@ -142,12 +142,28 @@ async def docker(*args: str, stdin: bytes = b"", seconds: float = 120) -> bytes:
     return stdout
 
 
-def limits() -> list[str]:
+def limits(memory: str = "2g", pids: int = 256) -> list[str]:
     """No network, no capabilities and bounded resources for code nobody has read."""
     return [
         *("--rm", "--init", "--network", "none", "--cap-drop", "ALL"),
-        *("--security-opt", "no-new-privileges", "--memory", "2g", "--pids-limit", "256"),
+        *("--security-opt", "no-new-privileges"),
+        *("--memory", memory, "--pids-limit", str(pids)),
     ]
+
+
+async def capped(container: str, run: str, stdin: str, empty: str, shell: str = "sh") -> str:
+    """Run a program that stops itself with `timeout`, and return its output, cut to size."""
+    printed = await docker(
+        *("exec", "--interactive", container, shell, "-c"),
+        f"{{ {run} 2>&1; "
+        f"[ $? -ne 124 ] || echo '[stopped after {CODE_SECONDS} seconds]'; }} "
+        f"| head -c {4 * SHOWN_CHARACTERS}",
+        stdin=stdin.encode(errors="replace"),
+    )
+    text = printed.decode(errors="replace")
+    if len(text) > SHOWN_CHARACTERS:
+        return f"{text[:SHOWN_CHARACTERS]}\n[output cut at {SHOWN_CHARACTERS} characters]"
+    return text or empty
 
 
 def put_workbook(folder: Path, workbook: bytes) -> None:
@@ -217,17 +233,8 @@ def spreadsheet_task(bench: Bench, row: Row, folder: Path) -> Task:
         Each call is a new process; only files persist between calls. Print what you need
         to see. A program is stopped after 45 seconds and long output is cut.
         """
-        printed = await docker(
-            *("exec", "--interactive", container, "sh", "-c"),
-            f"{{ timeout -k 2 {CODE_SECONDS} python -W ignore - 2>&1; "
-            f"[ $? -ne 124 ] || echo '[stopped after {CODE_SECONDS} seconds]'; }} "
-            f"| head -c {4 * SHOWN_CHARACTERS}",
-            stdin=code.encode(errors="replace"),
-        )
-        text = printed.decode(errors="replace")
-        if len(text) > SHOWN_CHARACTERS:
-            return f"{text[:SHOWN_CHARACTERS]}\n[output cut at {SHOWN_CHARACTERS} characters]"
-        return text or "[the program printed nothing]"
+        run = f"timeout -k 2 {CODE_SECONDS} python -W ignore -"
+        return await capped(container, run, code, "[the program printed nothing]")
 
     @env.initialize
     async def up() -> None:

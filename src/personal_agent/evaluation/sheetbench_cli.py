@@ -1,4 +1,4 @@
-"""Compare HUD's stock agent and Mote on spreadsheet tasks, scored by each benchmark's grader."""
+"""Compare HUD's stock agent and Mote on benchmark tasks, scored by each benchmark's grader."""
 
 import argparse
 import asyncio
@@ -41,7 +41,7 @@ def positive_count(value: str) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description="Compare HUD's agent and Mote on sheet tasks")
+    result = argparse.ArgumentParser(description="Compare HUD's agent and Mote on tasks")
     what = result.add_mutually_exclusive_group(required=True)
     what.add_argument("--list-tasks", action="store_true", help="print the task slugs or ids")
     what.add_argument("--task", nargs="+", metavar="ID", help="HUD task slugs, or dataset task ids")
@@ -49,7 +49,7 @@ def parser() -> argparse.ArgumentParser:
         "--sample",
         type=positive_count,
         metavar="N",
-        help="N random SpreadsheetBench tasks that the benchmark's scorer can score here",
+        help="N random tasks that the benchmark's scorer can score here, of each local benchmark",
     )
     what.add_argument(
         "--stand-in",
@@ -62,6 +62,13 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="DIR",
         help="run SpreadsheetBench locally from this folder, which holds dataset.json",
+    )
+    result.add_argument(
+        "--harbor",
+        type=Path,
+        nargs="+",
+        metavar="DIR",
+        help="run Harbor benchmarks locally; each folder holds the tasks of one benchmark",
     )
     result.add_argument(
         "--scorer", type=Path, metavar="DIR", help="SpreadsheetBench's own evaluation folder"
@@ -112,12 +119,15 @@ async def execute(args: argparse.Namespace) -> int:
     local = args.spreadsheetbench is not None
     if local and (args.stand_in or not args.scorer):
         raise ValueError("--spreadsheetbench needs --scorer, and does not go with --stand-in")
-    if args.sample and not local:
-        raise ValueError("--sample needs --spreadsheetbench")
+    if args.harbor and (local or args.stand_in):
+        raise ValueError("--harbor does not go with --spreadsheetbench or --stand-in")
+    if args.sample and not local and not args.harbor:
+        raise ValueError("--sample needs --spreadsheetbench or --harbor")
     if args.exclude and not args.sample:
         raise ValueError("--exclude needs --sample")
     used = tasks_in(args.exclude)
-    if not local and not args.stand_in and not os.getenv("HUD_API_KEY"):
+    hosted_run = not (local or args.harbor or args.stand_in)
+    if hosted_run and not os.getenv("HUD_API_KEY"):
         raise ValueError("Set HUD_API_KEY: HUD hosts the taskset and its browser")
     directory = args.output_dir.resolve() / str(uuid4())
     # HUD reads its settings on import, so its uploads are switched off first.
@@ -125,11 +135,15 @@ async def execute(args: argparse.Namespace) -> int:
     from hud import Taskset
     from hud.runtime import HUDRuntime, LocalRuntime
 
+    from . import harbor
     from .spreadsheetbench import load_bench, sample, spreadsheet_task
 
     bench = load_bench(args.spreadsheetbench, args.scorer, args.image) if local else None
+    pool = harbor.load_pool(args.harbor) if args.harbor else None
     if args.list_tasks:
-        if bench is not None:
+        if pool is not None:
+            names = list(pool.rows)
+        elif bench is not None:
             names = list(bench.rows)
         else:
             hosted = await asyncio.to_thread(Taskset.from_api, args.taskset)
@@ -158,6 +172,12 @@ async def execute(args: argparse.Namespace) -> int:
         else:
             rows = [bench.rows[task_id] for task_id in args.task]
         plan = [(row.id, partial(spreadsheet_task, bench, row)) for row in rows]
+    elif pool is not None:
+        if args.sample:
+            chosen, skipped = await harbor.sample(pool, args.sample, args.seed, used)
+        else:
+            chosen = [pool.rows[task_id] for task_id in args.task]
+        plan = [(row.id, partial(harbor.harbor_task, row)) for row in chosen]
     elif args.stand_in:
         plan = [("stand-in", lambda folder: stand_in_task())]
     else:
@@ -172,6 +192,7 @@ async def execute(args: argparse.Namespace) -> int:
         "provenance": provenance(),
         "taskset": taskset_name(args),
         "spreadsheetbench": spreadsheetbench_report(args, bench, skipped, used),
+        "harbor": harbor_report(args, pool, skipped, used),
         "model": args.model,
         "base_url": args.base_url,
         "api": args.api,
@@ -262,6 +283,8 @@ def tasks_in(reports: list[Path]) -> frozenset[str]:
 def taskset_name(args: argparse.Namespace) -> str:
     if args.spreadsheetbench is not None:
         return "SpreadsheetBench Verified"
+    if args.harbor:
+        return "Harbor: " + ", ".join(folder.name for folder in args.harbor)
     return "stand-in" if args.stand_in else str(args.taskset)
 
 
@@ -274,6 +297,20 @@ def spreadsheetbench_report(
         "sha256": bench.sha256,
         "image": bench.image,
         "sample": args.sample,
+        "seed": args.seed if args.sample else None,
+        "skipped_as_unscorable": skipped,
+        "excluded": sorted(used),
+    }
+
+
+def harbor_report(
+    args: argparse.Namespace, pool: Any, skipped: list[str], used: frozenset[str]
+) -> dict[str, Any] | None:
+    if pool is None:
+        return None
+    return {
+        "sha256": pool.sha256,
+        "sample_per_benchmark": args.sample,
         "seed": args.seed if args.sample else None,
         "skipped_as_unscorable": skipped,
         "excluded": sorted(used),

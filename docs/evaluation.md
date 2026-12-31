@@ -434,6 +434,40 @@ the request rather than with the plan, and say which meaning was chosen. **The n
 been measured**, so it stays off. It was written after reading these failures, so a gain on the same
 326 tasks would prove little; test it on other kinds of work too.
 
+## Harbor benchmarks on this machine
+
+[Harbor](https://harborframework.com) is a common format for agent benchmarks: an instruction, a
+container image and a test script. HUD runs it too. `--harbor DIR ...` runs such benchmarks locally
+with the same arms, worker and report as above, so a change can be measured on more than one kind
+of work. The [public collection](https://github.com/laude-institute/harbor-datasets) holds about
+100 benchmarks. It is downloaded, not part of this repository; check each benchmark's own license.
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse \
+  https://github.com/laude-institute/harbor-datasets.git eval-results/harbor
+git -C eval-results/harbor sparse-checkout set datasets/bfcl_parity datasets/medagentbench
+# Paid: Mote without and with the self-check on 20 tasks of each benchmark.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
+  --harbor eval-results/harbor/datasets/bfcl_parity eval-results/harbor/datasets/medagentbench \
+  --arm self-check --sample 20 --seed 0 --model gpt-6-luna --api responses \
+  --base-url https://api.openai.com/v1 --api-key-env OPENAI_API_KEY \
+  --max-turns 20 --timeout 300 --max-cost-usd 1
+```
+
+- The agent gets one tool, `run_command`, in the task's container. The container has no network,
+  no host folder and no extra privileges.
+- The tests enter the container after the agent has finished, and the solution never does. They
+  run in the agent's own container, as Harbor does by default, so a process that the agent leaves
+  running could disturb them.
+- A task's own tests give its score. A test script that writes no reward is reported as no score.
+- `--sample N` takes N tasks of each benchmark. It first checks that a task's tests reject
+  untouched work and accept the reference solution here. Tasks that need the internet, a judge
+  model or a key fail that check and are listed as passed over.
+- Images are pulled or built on first use. A task with a compose file, extra services or MCP
+  servers is not supported.
+- The report holds a hash of each benchmark's files, and each attempt's folder keeps what the
+  tests printed. That output can contain the expected answer, so keep it on the host.
+
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
 One seed-0 event-driven trial ran through HUD with `gpt-6-luna` and the existing
