@@ -111,6 +111,7 @@ INSTRUCTIONS = (
     "For requests requiring unavailable tools, explain what is pending. "
     "When retrying interrupted work, inspect existing artifacts first."
 )
+# Off for ordinary jobs: 326 spreadsheet tasks showed no gain (docs/evaluation.md).
 # The first accepted brief of a revision wins and a sent message is gone, so text that goes
 # out through a tool has to be checked before the call, not at the end.
 CHECK_RESULT = (
@@ -568,7 +569,7 @@ class SandboxRunner:
         model: Model | None = None,
         max_turns: int = 20,
         workspace: bool = True,
-        check_result: bool = True,
+        check_result: bool = False,
         connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
     ):
         # A named host variable the host cannot read fails the worker at startup, not mid-job.
@@ -592,7 +593,7 @@ class SandboxRunner:
         self.max_turns = max_turns
         # False leaves the agent only its registry tools: no memory, files or shell.
         self.workspace = workspace
-        # False leaves out the instruction to check the result, to measure what it changes.
+        # True adds the instruction to check the result, to measure what it changes.
         self.check_result = check_result
         # Read again for every job, so the operator changes connectors without a restart.
         self.connectors = connectors

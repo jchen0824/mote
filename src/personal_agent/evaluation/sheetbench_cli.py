@@ -72,8 +72,8 @@ def parser() -> argparse.ArgumentParser:
         "--arm",
         choices=("both", "hud", "mote", "self-check"),
         default="both",
-        help="both is HUD's agent and Mote; self-check is Mote without and with its "
-        "instruction to check its own result",
+        help="both is HUD's agent and Mote; self-check is Mote without and with an "
+        "added instruction to check its own result",
     )
     result.add_argument(
         "--exclude",
@@ -321,7 +321,7 @@ def build_agent(
             model=model,
             max_turns=args.max_turns,
             workspace=False,
-            check_result=arm == "mote",
+            check_result=arm == "mote-checked",
         )
         answers: list[str] = []
 

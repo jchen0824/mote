@@ -340,8 +340,8 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
 ```
 
 `--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. `--arm self-check` runs
-Mote twice on each task, without (`mote-unchecked`) and with (`mote`) its instruction to check
-its own result, and leaves HUD's agent out. `--exclude REPORT ...` keeps `--sample` from drawing
+Mote twice on each task, without (`mote`) and with (`mote-checked`) an added instruction to
+check its own result, and leaves HUD's agent out. `--exclude REPORT ...` keeps `--sample` from drawing
 tasks of earlier reports, so a change is not tested on the tasks that inspired it. How it works:
 
 - Both arms get the same prompt, a shortened form of the benchmark's own multi-round prompt,
@@ -390,6 +390,35 @@ arms), incomplete or shifted output (41-47, both), and a wrong rule (118-50, 554
 The other eight are open to argument. In 43436, 45707, 80-42 and 118-50 the expected answer
 conflicts with one fair reading of the request, and in 55427 Mote left cells blank where the
 answer has `#N/A`. The scores above are the benchmark's own and are not adjusted for this.
+
+### Does telling Mote to check its result help? December 31, 2026
+
+In the pilot, some wrong workbooks showed errors that an agent would see by opening its own
+output. This run compared Mote without and with an instruction to reopen its result, compare it
+with the request and fix it (`CHECK_RESULT` in `runtime.py`). It used `gpt-6-luna` over the
+Responses API, at most 20 turns and 300 seconds, one attempt per arm, code at `c4291a5` and a $3
+cap for the whole test. The tasks were the 326 that the scorer can score here and the pilot had
+not used, in a seed-0 shuffled order.
+
+| | Without the check | With the check |
+| --- | --- | --- |
+| Tasks solved | 278 of 326 (85.3%) | 280 of 326 (85.9%) |
+| Median seconds per task | 14.1 | 15.4 |
+| Estimated model cost | $0.516 | $0.567 |
+| Runs that used LibreOffice | 22% | 51% |
+
+Both arms solved 265 tasks and both failed 33. Only the checked arm solved 15 and only the other
+solved 13. The difference is 0.6 points (95% paired interval -2.6 to +3.9), so no gain is shown,
+at about 10% more cost. The instruction did change what Mote does, but not how often it is right.
+No attempt errored or hit a limit. Ordinary jobs therefore do not get the instruction.
+
+The registry-tools scenario, seeds 0 to 4, earned its reward in 4 of 5 runs without the
+instruction (commit `a625d08`) and 5 of 5 with it. The one miss added a title line to the brief it
+sent, and five runs are too few to compare.
+
+The arm without the check always ran first, and four batches ran at once, so the times include
+some contention. `c4291a5` had the instruction on by default and called the arms `mote-unchecked`
+and `mote`. The result holds for this model and these tasks only.
 
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
