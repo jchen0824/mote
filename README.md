@@ -261,7 +261,10 @@ uv run personal-agent plugin remove travel
 `add` also takes the folder of a single skill. A change applies from the next job, with no
 worker restart. Each job is told the name and description of every enabled skill, such as
 `travel:plan-trip`, and copies a skill into its sandbox only when it decides to use it.
-Descriptions therefore cost tokens in every job; the rest of a skill costs them only when used.
+Once those descriptions pass 8,000 characters together, a job is told only how many skills there
+are, and finds one with a `find_skills` search over names and descriptions. So enabling more
+skills does not keep adding tokens to every job. The search uses English word forms, so a
+description in another language matches only on the same words.
 
 `add` saves a copy in PostgreSQL, so editing the folder later changes nothing: remove the
 plugin and add it again. It prints each skill's files, the frontmatter fields Mote ignores, and

@@ -92,7 +92,7 @@ from .config import Settings
 from .credentials import CredentialError
 from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
-from .plugins import Skill, SkillLibrary
+from .plugins import Skill, SkillLibrary, fits_in_instructions
 from .store import paused_jobs, paused_run
 from .tools import (
     NO_TOOLS,
@@ -563,7 +563,8 @@ class MeteredModel(Model):
 
 
 class StoredSkills(LazySkillSource):
-    """The skills one job may use: named in its instructions, copied in when it asks for one.
+    """The skills one job may use: named in its instructions unless there are too many, and
+    copied in when it asks for one.
 
     The workspace outlives the job, so a copy found there may be old, or edited by the agent.
     Loading always replaces it with the files the operator added.
@@ -577,7 +578,7 @@ class StoredSkills(LazySkillSource):
     ) -> list[SkillMetadata]:
         return [
             SkillMetadata(skill.full_name, skill.description, Path(skills_path, skill.folder))
-            for skill in self.skills
+            for skill in (self.skills if fits_in_instructions(self.skills) else ())
         ]
 
     async def load_skill(
@@ -598,6 +599,35 @@ class StoredSkills(LazySkillSource):
         copies = Dir(children={path: File(content=content) for path, content in files.items()})
         await copies.apply(session, folder, Path("/"))
         return {"status": "loaded", "skill_name": skill_name, "path": folder.as_posix()}
+
+
+def find_skills_tool(library: SkillLibrary) -> FunctionTool:
+    async def find_skills(query: str) -> dict[str, object]:
+        found = await library.search(query)
+        if not found:
+            return {"skills": [], "hint": "No skill matched. Try other words for the task."}
+        return {
+            "skills": [
+                {"name": skill.full_name, "description": skill.description} for skill in found
+            ]
+        }
+
+    return function_tool(
+        find_skills,
+        description_override=(
+            "Search the skills the operator enabled by what they are for. Returns names and "
+            "descriptions; pass a name to load_skill to use that skill."
+        ),
+    )
+
+
+def skill_search_instructions(count: int) -> str:
+    return (
+        f" You have {count} skills: folders of instructions and scripts for particular kinds of "
+        "task. They are too many to list here. Before you start a task, call `find_skills` with "
+        "a few words that describe it. If a result fits, call `load_skill` with its name and "
+        "read the `SKILL.md` in the folder it returns."
+    )
 
 
 async def clear_skills(sandbox: BaseSandboxSession, keep: Collection[str]) -> None:
@@ -721,7 +751,12 @@ class SandboxRunner:
                     phase_two_max_turns=20,
                 )
                 capabilities = [Memory(generate=memory), Filesystem(), Shell()]
+            skill_tools: list[FunctionTool] = []
+            skill_instructions = ""
             if self.skills is not None and (skills := await self.skills.index()):
+                if not fits_in_instructions(skills):
+                    skill_tools = [find_skills_tool(self.skills)]
+                    skill_instructions = skill_search_instructions(len(skills))
                 source = StoredSkills(skills=skills, read=self.skills.files)
                 capabilities.append(
                     Skills(lazy_from=source, skills_path=f"{SKILLS_DIR}/{job['id']}")
@@ -730,15 +765,15 @@ class SandboxRunner:
                 name="Personal assistant",
                 model=task_model,
                 output_type=self.output_type,
-                tools=await build_tools(
-                    registry, self.engine, job["id"], remote, approved=approved
-                ),
+                tools=await build_tools(registry, self.engine, job["id"], remote, approved=approved)
+                + skill_tools,
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
                     "Use persistent memory for user preferences and lessons. "
                     "Prepare drafts and artifacts inside the workspace. "
                     "For requests requiring unavailable tools, explain what is pending. "
                     "When retrying interrupted work, inspect existing artifacts first."
+                    + skill_instructions
                 ),
                 capabilities=capabilities,
             )

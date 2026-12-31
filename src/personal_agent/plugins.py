@@ -12,7 +12,7 @@ Only the operator's CLI writes these tables.
 
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, NoReturn
@@ -34,10 +34,15 @@ from sqlalchemy import (
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import TSQUERY, insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from .store import storable_text
+
+# Descriptions up to this many characters in total (about 2,000 tokens) go into every job's
+# instructions. Past it none do, and a job searches for a skill instead.
+LISTED_CHARS = 8_000
+MAX_FOUND = 5
 
 metadata = MetaData()
 plugins = Table(
@@ -378,6 +383,10 @@ class Skill:
         return PurePosixPath(self.plugin, self.name)
 
 
+def fits_in_instructions(found: Sequence[Skill]) -> bool:
+    return sum(len(skill.full_name) + len(skill.description) for skill in found) <= LISTED_CHARS
+
+
 @dataclass(frozen=True)
 class SkillLibrary:
     """The enabled skills, read again for every job so a change needs no restart."""
@@ -390,6 +399,25 @@ class SkillLibrary:
             .join(plugins, plugins.c.name == skills.c.plugin)
             .where(plugins.c.enabled)
             .order_by(skills.c.plugin, skills.c.name)
+        )
+        async with self.engine.connect() as connection:
+            return tuple(Skill(*row) for row in await connection.execute(query))
+
+    async def search(self, text: str) -> tuple[Skill, ...]:
+        """The enabled skills that share a word with this text, best match first.
+
+        PostgreSQL's English search matches word stems, so "trips" finds "trip".
+        """
+        words = func.to_tsvector("english", skills.c.name + " " + skills.c.description)
+        # plainto_tsquery wants every word; a model's query is a sentence, so any word will do.
+        every = func.plainto_tsquery("english", storable_text(text)).cast(String)
+        wanted = func.replace(every, "&", "|").cast(TSQUERY)
+        query = (
+            select(skills)
+            .join(plugins, plugins.c.name == skills.c.plugin)
+            .where(plugins.c.enabled, words.bool_op("@@")(wanted))
+            .order_by(func.ts_rank(words, wanted).desc(), skills.c.plugin, skills.c.name)
+            .limit(MAX_FOUND)
         )
         async with self.engine.connect() as connection:
             return tuple(Skill(*row) for row in await connection.execute(query))

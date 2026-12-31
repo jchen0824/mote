@@ -214,7 +214,7 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
             await plugins.add(engine, read_plugin(root))
             call, *_ = await job("off")
             assert "plan-trip" not in call.system_instructions
-            assert "load_skill" not in {tool.name for tool in call.tools}
+            assert not {"load_skill", "find_skills"} & {tool.name for tool in call.tools}
 
             await plugins.set_enabled(engine, "travel", True)
             call, seen, copy = await job(
@@ -229,6 +229,7 @@ def test_jobs_load_the_skills_that_are_enabled_when_they_start(database, tmp_pat
                 f"- travel:plan-trip: Use when a trip needs a plan. (file: {copy})"
                 in call.system_instructions
             )
+            assert "find_skills" not in {tool.name for tool in call.tools}
             assert "not_found" in seen[0]
             assert copy in seen[1]
             assert "cost 42" in seen[2]
@@ -332,6 +333,73 @@ def test_a_paused_job_finds_its_skill_after_another_job_ran(database, tmp_path, 
             # With nothing paused, the next job starts with no copies at all.
             await enqueue(engine, "A last task", datetime.now(UTC), "last")
             assert "cost.py" not in (await run([look], done))[1]["look"]
+        finally:
+            await engine.dispose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        remove_containers(workspace)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("RUN_SANDBOX_TESTS") != "1",
+    reason="Set RUN_SANDBOX_TESTS=1 with Docker running and python:3.12-slim available",
+)
+def test_a_job_searches_when_there_are_too_many_skills_to_list(database, tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
+    monkeypatch.setattr(runtime, "Memory", lambda **_: runtime.Shell())
+    load = function_call("load_skill", {"skill_name": "office:plan-trip"}, call_id="load")
+    many = write_plugin(tmp_path / "office", name="office")
+    for number in range(12):
+        write_skill(many / f"skills/report-{number}", description="Use for reports. " + "x" * 900)
+    write_skill(many / "skills/plan-trip", description="Use when a journey needs a plan.")
+    off = write_plugin(tmp_path / "off", name="off")
+    write_skill(off / "skills/journey", description="Use for any journey.")
+    workspace = tmp_path / "workspace"
+
+    async def scenario():
+        engine = create_async_engine(database)
+        library = plugins.SkillLibrary(engine)
+        try:
+            await plugins.add(engine, read_plugin(many))
+            await plugins.add(engine, read_plugin(off))
+            await plugins.set_enabled(engine, "office", True)
+            # Any word matches, in another form too, and a disabled plugin's skill never does.
+            assert [skill.name for skill in await library.search("plan my journeys!")] == [
+                "plan-trip"
+            ]
+            assert len(await library.search("a report")) == plugins.MAX_FOUND
+            for nothing in ("", "the & | !", "\0", "zebra"):
+                assert await library.search(nothing) == ()
+
+            model = ScriptedModel(
+                [
+                    [function_call("find_skills", {"query": "a journey"}, call_id="find")],
+                    [function_call("find_skills", {"query": "zebra"}, call_id="miss")],
+                    [load],
+                    ModelStep(output=[assistant_message("Done.")]),
+                ]
+            )
+            runner = runtime.SandboxRunner(
+                Settings(database, workspace, "scripted", "python:3.12-slim"),
+                engine,
+                model=model,
+                skills=library,
+            )
+            await enqueue(engine, "Plan a journey", datetime.now(UTC), "search")
+            assert await run_once(engine, runner) == "completed"
+            assert "You have 13 skills" in model.last_call.system_instructions
+            assert "office:" not in model.last_call.system_instructions
+            seen = {
+                item["call_id"]: str(item["output"])
+                for item in model.last_call.input
+                if item.get("type") == "function_call_output"
+            }
+            assert "office:plan-trip" in seen["find"] and "report" not in seen["find"]
+            assert "No skill matched" in seen["miss"]
+            assert "loaded" in seen["load"] and "/office/plan-trip" in seen["load"]
         finally:
             await engine.dispose()
 
