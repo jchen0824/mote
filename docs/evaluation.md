@@ -430,9 +430,9 @@ instruction, 8 with it), the task failed. This is our reading, not a graded resu
 The tested instruction also had a sentence about workbooks: "For a workbook, recalculate it and
 read the cells back, looking for errors and missing rows." `CHECK_RESULT` in `runtime.py` has since
 been rewritten to fit any task: make the change instead of only describing it, compare the result with
-the request rather than with the plan, and say which meaning was chosen. **The new wording has not
-been measured**, so it stays off. It was written after reading these failures, so a gain on the same
-326 tasks would prove little; test it on other kinds of work too.
+the request rather than with the plan, and say which meaning was chosen. It was measured on
+[other kinds of work](#does-the-general-self-check-help-december-31-2026) and showed no gain either,
+so it stays off.
 
 ## Harbor benchmarks on this machine
 
@@ -467,6 +467,39 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
   servers is not supported.
 - The report holds a hash of each benchmark's files, and each attempt's folder keeps what the
   tests printed. That output can contain the expected answer, so keep it on the host.
+
+### Does the general self-check help? December 31, 2026
+
+The general `CHECK_RESULT` wording was compared with no check on four benchmarks, one attempt per
+arm, at most 20 turns and 300 seconds, code at `2c7cbc3`, datasets at `37db108`. `gpt-6-luna` had 80
+tasks of each benchmark, and `gpt-6.1-terra` the first 15 of the same tasks.
+
+| Model | Benchmark | Pairs | Solved without | Solved with | Only with | Only without |
+| --- | --- | --- | --- | --- | --- | --- |
+| gpt-6-luna | medagentbench (patient records) | 79 | 41 | 34 | 0 | 7 |
+| gpt-6-luna | dabstep (payments data) | 80 | 41 | 41 | 8 | 8 |
+| gpt-6-luna | bfcl_parity (choosing an action) | 80 | 67 | 65 | 0 | 2 |
+| gpt-6-luna | bigcodebench_hard_instruct (coding) | 80 | 35 | 33 | 3 | 5 |
+| gpt-6-luna | all four | 319 | 184 | 173 | 11 | 22 |
+| gpt-6.1-terra | medagentbench | 15 | 6 | 6 | 0 | 0 |
+| gpt-6.1-terra | dabstep | 15 | 8 | 7 | 0 | 1 |
+| gpt-6.1-terra | bfcl_parity | 15 | 13 | 13 | 0 | 0 |
+| gpt-6.1-terra | bigcodebench_hard_instruct | 15 | 8 | 5 | 0 | 3 |
+| gpt-6.1-terra | all four | 60 | 35 | 31 | 0 | 4 |
+
+**The check gained nothing on any of the four with either model.** The pooled differences point the
+other way: -3.4 points for `gpt-6-luna` (95% paired interval -6.9 to +0.1, exact McNemar p = 0.08) and
+-6.7 for `gpt-6.1-terra` (p = 0.125). That does not prove harm. The seven patient-record losses come
+from two of the ten question templates, whose tasks are near copies, so they are weaker evidence
+than seven separate tasks. In three of them the answer had the right number written as text.
+
+The check barely changed the number of model calls (+0.5% and +1.4%), so on these tasks the
+instruction added little checking. The estimated cost of everything, trial runs included, was $2.98.
+
+One `gpt-6-luna` pair is left out: medagentbench/task9_15, whose server could not start before any
+model call. dabstep-2557 with the check counts as failed because a model call stalled until the time
+limit; that call reported no usage, so its cost is missing. The arm without the check always ran
+first and several lanes ran at once. One attempt per arm leaves chance differences.
 
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
