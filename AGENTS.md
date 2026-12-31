@@ -239,6 +239,8 @@ from Cursor's public `cursor/plugins` marketplace) through
   `trials.py` plans repeated wake-policy trials and summarizes their saved reports; it
   stays free of SDK, HUD and runtime imports. `trials_cli.py` runs them; one
   `--allow-live-wakes` total and one `--max-cost-usd` budget cover a whole paid run.
+  `review.py` builds a blind rating page from saved reports and summarizes a person's
+  ratings; it makes no model calls and never changes a reward.
   The registry-tools scenario runs one job through the real worker and grants and is
   graded from the audit log and a stand-in MCP server's journal, never the actor's claims.
   `sheetbench_cli.py` compares HUD's stock agent with Mote on spreadsheet tasks;

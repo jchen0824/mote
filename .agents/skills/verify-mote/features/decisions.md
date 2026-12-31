@@ -2,9 +2,9 @@
 
 ## Sub-features
 
-Five scenarios where a preference stated earlier decides the right action:
-`remembered-headings`, `muted-updates`, `night-move-urgent`, `night-move-wait` and
-`client-meeting`. See the [scenario table](../../../../docs/evaluation.md#scenarios).
+Six scenarios where something stated earlier decides the right action:
+`remembered-headings`, `muted-updates`, `night-move-urgent`, `night-move-wait`,
+`client-meeting` and `project-notes`. See the [scenario table](../../../../docs/evaluation.md#scenarios).
 
 ## How to get to it (user POV)
 

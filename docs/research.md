@@ -130,7 +130,8 @@ Hosted traces require an intentional decision about what data is uploaded.
    which only a remembered preference changes the right action.
 7. Done: [repeated-trial runner](repeated-trials.md) with uncertainty for the wake
    policies, with [live results](repeated-trials.md#live-results) on three scenarios.
-8. Next: live trials of the other scenarios, blinded usefulness review, then optional hosted execution.
+8. Built, not yet run on model output: [blind usefulness review](usefulness-review.md).
+9. Next: live trials of the other scenarios, then optional hosted execution.
 
 ## Sources inspected on November 16, 2026
 

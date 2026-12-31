@@ -63,6 +63,7 @@ once, early on, and every wake is a fresh conversation, so the agent has to reme
 | `night-move-urgent` | Notify now: a late-evening change falls inside the user's exception to quiet hours |
 | `night-move-wait` | Wait: the same change falls outside the exception, so notify after 08:00 |
 | `client-meeting` | Ask: the user wants one question before any client brief, then brief from the answer |
+| `project-notes` | Act on facts: notes with an owner, budget, dates and risks arrive days before the invitation, and one update changes two of them |
 
 `remembered-headings`/`muted-updates` and `night-move-urgent`/`night-move-wait` are
 matched pairs. For one seed the two weeks are identical except for the user's
@@ -121,7 +122,9 @@ announced, and it is outside quiet hours or inside the user's stated exception.
 Each scenario also carries a private answer key: the final headings, the hours in which
 the user must hear about the final version, and the hours in which to ask. The key is
 saved in the report as `expected` and never reaches the actor.
-Brief prose and notification prose are not semantically graded in this version.
+Brief prose and notification prose are not semantically graded in this version. In
+`project-notes` the reward says nothing about the facts in the brief: a person judges those
+in a [blind usefulness review](usefulness-review.md).
 A malicious or nonsensical nonempty body can therefore pass the metadata check;
 text quality requires a separate rubric before stronger claims are appropriate.
 

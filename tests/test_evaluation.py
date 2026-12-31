@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from dataclasses import asdict, replace
 
 import pytest
@@ -278,6 +279,7 @@ DECISIONS = {
     "night-move-urgent": (2, 2, 0),
     "night-move-wait": (2, 2, 0),
     "client-meeting": (1, 1, 1),
+    "project-notes": (1, 1, 0),
 }
 
 
@@ -451,6 +453,21 @@ def test_seeds_are_reproducible_and_vary_more_than_labels(name):
     for d in definitions:
         assert list(d.events) == sorted(d.events, key=lambda e: e.at)
         assert d.events[-1].at <= d.end
+
+
+def test_project_notes_arrive_before_the_meeting_and_change_once():
+    for seed in SEEDS:
+        definition = scenario(seed, "project-notes")
+        notes = [e for e in definition.events if e.kind == "document"]
+        invitation = definition.events[-1]
+        # The invitation carries no facts, so a brief needs notes from earlier wakes.
+        assert all(e.at < invitation.at for e in notes)
+        assert not re.search(r"\$|March", invitation.text)
+        topic = invitation.meeting.title.split()[0]
+        first, other, update = (e.text for e in notes)
+        assert topic in first and topic in update and topic not in other
+        for fact in (r"\$\d+,000", r"March \d+"):
+            assert re.search(fact, first)[0] != re.search(fact, update)[0]
 
 
 @pytest.mark.parametrize("name", SCENARIOS)
