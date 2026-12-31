@@ -53,6 +53,16 @@ def test_a_folder_without_tasks_or_tests_is_refused(pool, tmp_path):
         pool.module.load_pool(pool.folders)
 
 
+def test_two_benchmarks_cannot_share_a_name(pool, tmp_path):
+    # Their tasks differ, but a sample and the report's hash would mix them up.
+    other = tmp_path / "elsewhere" / "records" / "z"
+    (other / "tests").mkdir(parents=True)
+    (other / "instruction.md").write_text("Do z")
+    (other / "tests" / "test.sh").write_text("test")
+    with pytest.raises(ValueError, match="same folder name"):
+        pool.module.load_pool([*pool.folders, other.parent])
+
+
 def attempt(pool, monkeypatch, tmp_path, reward):
     """Run one task with a fake Docker; `reward` is what the task's tests write."""
     from hud.agents.types import AgentConfig

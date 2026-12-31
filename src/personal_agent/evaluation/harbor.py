@@ -61,6 +61,8 @@ def digest(folder: Path) -> str:
 
 def load_pool(folders: list[Path]) -> Pool:
     """Read benchmarks, each a folder of Harbor tasks; a task's id is `benchmark/task`."""
+    if len({folder.name for folder in folders}) < len(folders):
+        raise ValueError("Two Harbor benchmarks have the same folder name")
     rows: dict[str, HarborTask] = {}
     for folder in folders:
         found = sorted(path.parent for path in folder.glob("*/instruction.md"))
@@ -75,8 +77,6 @@ def load_pool(folders: list[Path]) -> Pool:
                 (path / "instruction.md").read_text(),
                 path.resolve(),
             )
-            if row.id in rows:
-                raise ValueError(f"Two Harbor benchmarks are named {folder.name}")
             rows[row.id] = row
     return Pool(rows, {folder.name: digest(folder) for folder in folders})
 
