@@ -426,7 +426,7 @@ uv run --extra eval personal-agent-eval --backend hud
 
 To repeat the episodes across seeds and compare the three policies in one report, run
 `uv run personal-agent-trials`. See [repeated trials](docs/repeated-trials.md) for the
-intervals it reports and the live plan.
+intervals it reports and the live results.
 
 A separate [memory experiment](docs/memory-evaluation.md) tests preference retention
 and revision across fresh conversations, comparing a persistent workspace with a

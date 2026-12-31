@@ -4,7 +4,7 @@ One trial per policy shows that the plumbing works. It cannot show how often the
 succeeds. `personal-agent-trials` repeats the [proactive episodes](evaluation.md) for the
 reactive, scheduled and event-driven policies and writes one report with uncertainty.
 
-No live repeated trials have run yet. See the [live plan](#live-plan).
+See the [live results](#live-results).
 
 ## Run without model calls
 
@@ -81,56 +81,66 @@ prices. Set a limit on the provider account too if the amount must be exact. If 
 only the memory update after a trial's last wake, the trial still counts: every action is
 already graded, and no later wake needed that memory.
 
-## Live plan
+## Live results
 
-**First a pilot: one trial per arm of `meeting-moved`, `quiet-week` and `client-meeting`.**
-That is 9 trials and at most 38 wakes, for about $1.30 and 30 minutes with `gpt-6-luna`.
-Its limits are 40 wakes and $5 in total. It measures the cost per wake, and one trial per
-arm says nothing about which policy is better.
+All runs used `gpt-6-luna`. Costs are estimates from list prices, not bills.
 
-Anything larger needs a new spending decision, based on the pilot's measured cost. For
-the same three scenarios:
+### December 28, 2026: 20 trials per arm
 
-| Trials per arm | Most wakes | Estimated cost | Estimated time | Interval at 100% | Interval at 50% |
-| --- | --- | --- | --- | --- | --- |
-| 5 | 189 | $6 | 2.3 hours | 57% to 100% | 12% to 77% (2 of 5) |
-| 10 | 377 | $13 | 4.5 hours | 72% to 100% | 24% to 76% |
-| 20 | 756 | $26 | 9 hours | 84% to 100% | 30% to 70% |
+Prompt `structured-actions-v2`, seeds 0 to 19, commit `44c5ca1`, openai-agents 0.27.0, limits
+of 756 wakes and $8. All 180 trials finished in 746 wakes for $3.81. One trial timed out, and
+four memory consolidations failed.
 
-With 20 trials, an arm must fall to 15 of 20 before its difference from a perfect arm
-excludes zero. With 10 it must fall to 6 of 10. Smaller gaps than that will not show. All
-seven scenarios at 20 trials would need up to 1,708 wakes, about $58.
+| Reward earned | reactive | scheduled | event-driven |
+| --- | --- | --- | --- |
+| `meeting-moved` | cannot win | cannot win | 17/20 |
+| `quiet-week` | 10/20 | 14/20 | 11/20 |
+| `client-meeting` | cannot win | 10/20 | 8/20 |
 
-### Cost estimate
+No difference between two policies that could both win excluded zero. All 50 losses in arms
+that could win included an unnecessary question. In 47 of them the agent asked at its first
+wake which meeting to prepare, before any meeting existed.
 
-No run has recorded its tokens, so this is an estimate from assumptions, not a measurement.
-Prices are the [published `gpt-6-luna` rates](https://developers.openai.com/docs/models/gpt-6-luna)
-on December 24, 2026: $0.10 per million input tokens, $0.01 cached, $0.50 output.
+### December 30, 2026: the prompt explains an empty calendar
 
-| Per wake | Input tokens | Output tokens | Cost | 38 wakes |
-| --- | --- | --- | --- | --- |
-| Low: central case with 80% of input cached | 290,000 | 10,000 | $0.013 | $0.50 |
-| Central: 5 task turns of 8k, one 12k extraction, 12 consolidation turns of 20k | 290,000 | 10,000 | $0.034 | $1.30 |
-| High: both 20-turn limits reached, with larger contexts | 1,420,000 | 40,000 | $0.16 | $6, stopped at $5 |
+The prompt now says that a null `meeting` means nothing is scheduled. Two wordings ran on
+`quiet-week` and `client-meeting` with five trials per arm, seeds 0 to 4 and openai-agents
+0.30.0. The v2 column is the same seeds from the run above.
 
-Memory consolidation dominates: its prompt alone is about 12,000 tokens, and it runs at
-every wake. The time estimate uses the 43 seconds per wake of the
-[first live trial](evaluation.md#first-live-acceptance--november-16-2026-asiasingapore).
+- `structured-actions-v3` promised that "a new meeting will appear", which is false in
+  `quiet-week`. Source `d1ef093a0391`, limits of 125 wakes and $2, 120 wakes for $0.55.
+- `structured-actions-v4`, the current prompt, says "if one is added, it will appear". Source
+  `cf414d82a7ce`, limits of 125 wakes and $1.40, 120 wakes for $0.56.
 
-### Run it
+| | v2 | v3 | v4 |
+| --- | --- | --- | --- |
+| Asked at the first wake | 16/30 | 0/30 | 0/30 |
+| Reward earned in arms that could win | 11/25 | 25/25 | 25/25 |
+| Asked for headings when the client meeting appeared (scheduled, event-driven) | 10/10 | 10/10 | 10/10 |
+
+All trials finished and no memory consolidation failed. The SDK also changed after v2, so
+the prompt line is not the only difference. `meeting-moved` has not been run with the new
+prompt. With every winnable arm at 5 of 5, these two scenarios no longer separate the
+policies that can win them.
+
+## Plan a live run
+
+These runs averaged $0.005 per wake and 30 to 47 seconds per wake. Memory consolidation was
+about 70% of the cost. Three scenarios at 20 trials per arm took 9.7 hours. With 20 trials, an
+arm must fall to 15 of 20 before its difference from a perfect arm excludes zero. With 10 it
+must fall to 6 of 10. Every paid run needs its own spending decision.
 
 Configure `.env`, Docker and `EVAL_DATABASE_URL` as in the
-[episode guide](evaluation.md#run-our-agent-with-a-model), then:
+[episode guide](evaluation.md#run-our-agent-with-a-model), then for example:
 
 ```sh
-uv run personal-agent-trials --actor sandbox --trials 1 \
-  --scenario meeting-moved quiet-week client-meeting \
-  --allow-live-wakes 40 --max-cost-usd 5
+uv run personal-agent-trials --actor sandbox --trials 5 \
+  --scenario quiet-week client-meeting \
+  --allow-live-wakes 125 --max-cost-usd 2
 ```
 
-To extend the pilot later, repeat the command with a larger `--trials`, the newly approved
-totals, and `--resume eval-results/trials-<id>`. Decide from its cost and failures, not
-its scores.
+To extend a run later, repeat the command with a larger `--trials`, the newly approved
+totals, and `--resume eval-results/trials-<id>`.
 
 ## Not covered
 
