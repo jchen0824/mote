@@ -61,6 +61,14 @@ value, and treat an unusable token like a server that is down. A sign-in reaches
 `HttpServer.store`. Never give the SDK an authorization handler in a job: only `login` may
 start a sign-in, because a job has no operator to approve one.
 
+A skill from `plugins.py` reaches the model as a name and description in its instructions, and
+as files in the sandbox once it calls `load_skill`. The workspace outlives the job, so keep
+replacing a loaded copy with the stored files, and keep emptying `runtime.SKILLS_DIR` before a
+new run: otherwise a disabled skill, or one the agent edited, comes back. A resumed run keeps its
+copies. `StoredSkills.load_skill` must answer an unknown name instead of raising, because an
+exception there fails the job and stops the worker. Skills are instructions, never permission:
+do not let anything in a plugin change a grant, an approval or the registry.
+
 A `host_cli` provider is the same path for a command the sandbox cannot run, because
 its network is off. The host runs the provider's fixed `argv` with
 `create_subprocess_exec`, so no shell sees an argument, with stdin closed and with

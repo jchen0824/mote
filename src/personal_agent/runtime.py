@@ -40,13 +40,25 @@ from agents.sandbox import (
     SandboxAgent,
     SandboxRunConfig,
 )
-from agents.sandbox.capabilities import Filesystem, Memory, Shell
+from agents.sandbox.capabilities import (
+    Capability,
+    Filesystem,
+    LazySkillSource,
+    Memory,
+    Shell,
+    SkillMetadata,
+    Skills,
+)
 from agents.sandbox.config import MemoryGenerateConfig
+from agents.sandbox.entries import Dir, File
 from agents.sandbox.sandboxes.docker import (
     DockerSandboxClient,
     DockerSandboxClientOptions,
     DockerSandboxSessionState,
 )
+from agents.sandbox.session.base_sandbox_session import BaseSandboxSession
+from agents.sandbox.types import User
+from agents.sandbox.workspace_paths import SandboxPathGrant
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
@@ -71,6 +83,7 @@ from .config import Settings
 from .credentials import CredentialError
 from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
+from .plugins import Skill, SkillLibrary
 from .store import paused_run
 from .tools import (
     NO_TOOLS,
@@ -95,6 +108,8 @@ MCP_TIMEOUT_S = 60.0
 REAP_TIMEOUT_S = 5.0
 # How much of a CLI's output the host takes at a time while it applies the cap.
 READ_CHUNK = 64 * 1024
+# Where the host puts loaded skills in the workspace. It empties this folder for every new run.
+SKILLS_DIR = ".mote-skills"
 # The model asks for one CLI call as a list of arguments; the host owns the program.
 CLI_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -538,6 +553,44 @@ class MeteredModel(Model):
         await self.inner.close()
 
 
+class StoredSkills(LazySkillSource):
+    """The skills one job may use: named in its instructions, copied in when it asks for one.
+
+    The workspace outlives the job, so a copy found there may be old, or edited by the agent.
+    Loading always replaces it with the files the operator added.
+    """
+
+    skills: tuple[Skill, ...]
+    read: Callable[[Skill], Awaitable[Mapping[str, bytes]]]
+
+    def list_skill_metadata(
+        self, *, skills_path: str, source_grants: tuple[SandboxPathGrant, ...] = ()
+    ) -> list[SkillMetadata]:
+        return [
+            SkillMetadata(skill.full_name, skill.description, Path(skills_path, skill.folder))
+            for skill in self.skills
+        ]
+
+    async def load_skill(
+        self,
+        *,
+        skill_name: str,
+        session: BaseSandboxSession,
+        skills_path: str,
+        user: str | User | None = None,
+    ) -> dict[str, str]:
+        skill = next((skill for skill in self.skills if skill.full_name == skill_name), None)
+        files = await self.read(skill) if skill is not None else {}
+        if skill is None or not files:
+            # An error raised here would end the job; the model can go on without the skill.
+            return {"status": "not_found", "skill_name": skill_name}
+        folder = Path(skills_path, skill.folder)
+        await session.rm(folder, recursive=True)
+        copies = Dir(children={path: File(content=content) for path, content in files.items()})
+        await copies.apply(session, folder, Path("/"))
+        return {"status": "loaded", "skill_name": skill_name, "path": folder.as_posix()}
+
+
 class SandboxRunner:
     def __init__(
         self,
@@ -552,6 +605,7 @@ class SandboxRunner:
         max_turns: int = 20,
         workspace: bool = True,
         connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
+        skills: SkillLibrary | None = None,
     ):
         # A named host variable the host cannot read fails the worker at startup, not mid-job.
         for server in tools.servers:
@@ -576,6 +630,8 @@ class SandboxRunner:
         self.workspace = workspace
         # Read again for every job, so the operator changes connectors without a restart.
         self.connectors = connectors
+        # Also read for every job. A skill is files for the workspace, so it needs one.
+        self.skills = skills if workspace else None
 
     async def __call__(self, job: Job) -> str | Paused:
         has_model = self.model is not None or os.getenv("OPENAI_API_KEY")
@@ -634,6 +690,17 @@ class SandboxRunner:
                 task_model = MeteredModel(inner, name, self.meter, "task")
                 extraction_model = MeteredModel(inner, name, self.meter, "memory_extraction")
                 consolidation_model = MeteredModel(inner, name, self.meter, "memory_consolidation")
+            capabilities: list[Capability] = []
+            if self.workspace:
+                memory = MemoryGenerateConfig(
+                    phase_one_model=extraction_model,
+                    phase_two_model=consolidation_model,
+                    phase_two_max_turns=20,
+                )
+                capabilities = [Memory(generate=memory), Filesystem(), Shell()]
+            if self.skills is not None and (skills := await self.skills.index()):
+                source = StoredSkills(skills=skills, read=self.skills.files)
+                capabilities.append(Skills(lazy_from=source, skills_path=SKILLS_DIR))
             agent = SandboxAgent(
                 name="Personal assistant",
                 model=task_model,
@@ -648,19 +715,7 @@ class SandboxRunner:
                     "For requests requiring unavailable tools, explain what is pending. "
                     "When retrying interrupted work, inspect existing artifacts first."
                 ),
-                capabilities=[
-                    Memory(
-                        generate=MemoryGenerateConfig(
-                            phase_one_model=extraction_model,
-                            phase_two_model=consolidation_model,
-                            phase_two_max_turns=20,
-                        )
-                    ),
-                    Filesystem(),
-                    Shell(),
-                ]
-                if self.workspace
-                else [],
+                capabilities=capabilities,
             )
             conversation = SQLAlchemySession(
                 # The SDK also uses this ID as the memory rollout filename.
@@ -691,6 +746,10 @@ class SandboxRunner:
                         start.reject(call, rejection_message="The operator denied this call.")
             try:
                 async with sandbox:
+                    if self.skills is not None and paused is None:
+                        # Drop what earlier jobs loaded, so a disabled skill is gone. A resumed
+                        # run keeps its copies, because it may be halfway through one.
+                        await sandbox.rm(SKILLS_DIR, recursive=True)
                     result = await Runner.run(
                         agent,
                         start,

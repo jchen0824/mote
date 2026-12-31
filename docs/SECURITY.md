@@ -34,7 +34,8 @@ call, and `decide_approval` in [control.py](../src/personal_agent/control.py) sa
 decision. When the run resumes, `_approved` reads that saved decision before the tool's
 effect, read or host call.
 
-The sandbox's own shell and file tools are not registry tools, so they never ask.
+The sandbox's own shell and file tools, and `load_skill`, which copies a skill the operator
+enabled into it, are not registry tools, so they never ask.
 
 Tests: `test_approval_binds_to_job_tool_and_arguments` and
 `test_a_host_cli_tool_waits_for_the_operator_before_it_runs` in
