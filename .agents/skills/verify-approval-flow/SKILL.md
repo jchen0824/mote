@@ -181,16 +181,32 @@ ids, three approval rows, two faults), because repeats multiply the states past 
 CI run can hold.
 
 It assumes the Agents SDK runs an approved interruption once and never a rejected one,
-and that `context.tool_call_id` is the interruption's call id. The SDK also treats an
-approved call id as approved for the rest of that run, so a repeated id would not
-pause; `runtime.take_approval` hands each approval id out once, so such a repeat
-reaches `_approved` with no id and is refused. The model does not include that path
-(`ModelCallsApprovalTool` always pauses); `test_a_resumed_tool_uses_its_approval_once`
-covers it.
+and that `context.tool_call_id` is the interruption's call id. When the model repeats a
+call id within one run, resumed or not, Agents SDK 0.30.0 never reaches the tool again: it
+skips a repeat with the same arguments and keeps going, and it raises
+`ModelBehaviorError` for one with other arguments, which fails the job. A new run of the
+job, such as a retry, does pause again under an old id, and that call gets its own
+approval row.
+`test_the_sdk_runs_a_repeated_call_id_once_and_asks_again_only_in_a_new_run` checks this
+against the installed SDK, so an upgrade that changes it fails a test. `runtime.take_approval` is the backstop: it
+hands each approval id out once, so a repeat that did reach the tool would reach
+`_approved` with no id and be refused (`test_a_resumed_tool_uses_its_approval_once`). The
+model does not include that path (`ModelCallsApprovalTool` always pauses).
 
-Not covered: several jobs, the read-only built-in path (it checks approval but not job
-status), effect deduplication, at-least-once repeats of an approved call, goal pauses,
-revisions and grants, the `allow_args` validator, and SDK internals.
+Three gaps are left out of the model on purpose, because the random-order test in
+`tests/test_job_states.py` checks them on the real code after every step
+([its rules](../../../docs/state-tests.md)). That test samples orders, so it is evidence
+and not an exhaustive check:
+
+| Not in the model | Rule in `test_job_states.py` |
+| --- | --- |
+| grants | `nothing_runs_without_a_grant` |
+| recording an effect at most once | `an_external_call_is_recorded_at_most_once` |
+| `ingest()` while a job is paused | `a_waiting_job_is_left_alone` |
+
+Also not covered: several jobs, the read-only built-in path (it checks approval but not
+job status), at-least-once repeats of an approved call, goal pauses, the `allow_args`
+validator, and SDK internals.
 
 ## Findings fixed by MOT-33
 
