@@ -223,8 +223,11 @@ page does not load; paste its full address back into the terminal.
 Mote saves the sign-in encrypted, like a pasted token, and renews it when it expires. When
 the provider ends it, jobs run without the connector's tools and the worker logs that you
 need to run `connector login` again. `connector list` then shows `"sign_in": "ended"`. It
-asks no server, so it says `active` until a job finds out otherwise. The worker never opens
-a browser. As with a new token, grants are not touched: they act on whichever account you
+asks no server, so it says `active` until a job finds out otherwise.
+
+`enqueue` and `jobs` also tell you when the sign-in of an enabled connector has ended. In a
+terminal they ask whether to sign in now, and `y` opens your browser. In a script or a pipe they
+only print the notice, on stderr. The worker never opens a browser. As with a new token, grants are not touched: they act on whichever account you
 signed in with.
 
 `logout` reports `"revoked": true` when the provider confirmed it canceled the sign-in. `remove`

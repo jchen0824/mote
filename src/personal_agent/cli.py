@@ -177,6 +177,44 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     return report
 
 
+async def ended_sign_ins(engine: AsyncEngine) -> list[str]:
+    """Name the enabled connectors that jobs run without until the operator signs in again."""
+    ended = []
+    for row in await connectors.listing(engine):
+        name = str(row["name"])
+        if row["enabled"] and (
+            await sign_in_state(await connectors.registry_of(engine, name)) == "ended"
+        ):
+            ended.append(name)
+    return ended
+
+
+async def offer_sign_in(engine: AsyncEngine) -> None:
+    """Tell the operator about each ended sign-in, and in a terminal offer to renew it now.
+
+    This only helps the command it is part of, so a problem here is shown and never stops it.
+    All of it goes to stderr, because stdout is that command's own output.
+    """
+    # A script or a pipe gets the notice, not a question that nobody would answer.
+    can_ask = all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+    try:
+        for name in await ended_sign_ins(engine):
+            command = f"`personal-agent connector login {name}`"
+            print(
+                f"Your sign-in to {name!r} has ended, so tasks run without its tools.",
+                file=sys.stderr,
+            )
+            if can_ask:
+                print("Sign in now? [y/N] ", end="", file=sys.stderr, flush=True)
+                if sys.stdin.readline().strip().lower() in ("y", "yes"):
+                    await login(await connectors.registry_of(engine, name))
+                    print(f"Signed in to {name!r}.", file=sys.stderr)
+                    continue
+            print(f"To sign in again, run {command}", file=sys.stderr)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+
+
 async def execute(args: argparse.Namespace) -> None:
     settings = Settings.from_env()
     engine = create_async_engine(settings.database_url)
@@ -222,10 +260,13 @@ async def execute(args: argparse.Namespace) -> None:
             )
             print(json.dumps(decision))
         elif args.command == "enqueue":
+            # Before saving the task, so that it can already use a renewed sign-in.
+            await offer_sign_in(engine)
             due_at = args.at or datetime.now(UTC)
             print(await enqueue(engine, args.prompt, due_at, args.key or str(uuid4())))
         elif args.command == "jobs":
             print(json.dumps(await list_jobs(engine), default=str, indent=2))
+            await offer_sign_in(engine)
         elif args.command == "retry":
             await retry(engine, args.job_id)
             print("Task queued")
