@@ -111,14 +111,18 @@ INSTRUCTIONS = (
     "For requests requiring unavailable tools, explain what is pending. "
     "When retrying interrupted work, inspect existing artifacts first."
 )
-# Off for ordinary jobs: 326 spreadsheet tasks showed no gain (docs/evaluation.md).
+# Off for ordinary jobs: an earlier wording showed no gain and this one has not been measured
+# (docs/evaluation.md). Keep it about any task: name no file type, tool or benchmark.
 # The first accepted brief of a revision wins and a sent message is gone, so text that goes
 # out through a tool has to be checked before the call, not at the end.
 CHECK_RESULT = (
-    " Before you finish, reopen what you produced, compare it with the request, and fix what is "
-    "wrong. For a workbook, recalculate it and read the cells back, looking for errors and "
-    "missing rows. Check a brief or message before the call that saves or sends it, because it "
-    "cannot be corrected afterwards."
+    " Before you start, work out what the person should have when you are done. If they "
+    "give you something to change and ask how, make the change, and explain it if that helps. "
+    "Before you finish, read the request again, compare each thing it asks for with what you "
+    "actually produced, not with what you meant to produce, and fix any difference. "
+    "If the request could mean more than one thing, say which meaning you chose. "
+    "Check anything that a tool saves or sends before you make the call, because you may not be "
+    "able to correct it afterwards."
 )
 
 

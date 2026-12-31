@@ -232,7 +232,8 @@ EVAL_DATABASE_URL=postgresql+asyncpg://personal_agent:localdev@localhost:55432/p
 The default reference actor makes no model calls and needs no Docker; it makes the
 calls a well-behaved agent would through `control.invoke_tool`. `--actor sandbox`
 runs our `SandboxRunner` with a model, Docker and the real MCP connection, and makes
-paid model calls. The CLI refuses a database that already holds queued or running
+paid model calls. `--check-result` adds the same instruction as the spreadsheet runs'
+`mote-checked` arm, so its effect can be measured on work that is not a spreadsheet. The CLI refuses a database that already holds queued or running
 jobs, because the worker would take one of those first.
 
 The grader reads the job's audit rows and the notes server's journal, never the
@@ -395,7 +396,7 @@ answer has `#N/A`. The scores above are the benchmark's own and are not adjusted
 
 In the pilot, some wrong workbooks showed errors that an agent would see by opening its own
 output. This run compared Mote without and with an instruction to reopen its result, compare it
-with the request and fix it (`CHECK_RESULT` in `runtime.py`). It used `gpt-6-luna` over the
+with the request and fix it. It used `gpt-6-luna` over the
 Responses API, at most 20 turns and 300 seconds, one attempt per arm, code at `c4291a5` and a $3
 cap for the whole test. The tasks were the 326 that the scorer can score here and the pilot had
 not used, in a seed-0 shuffled order.
@@ -419,6 +420,19 @@ sent, and five runs are too few to compare.
 The arm without the check always ran first, and four batches ran at once, so the times include
 some contention. `c4291a5` had the instruction on by default and called the arms `mote-unchecked`
 and `mote`. The result holds for this model and these tasks only.
+
+The saved transcripts suggest why. Mote already read its result back in about 47% of runs without
+the instruction. Only 3 of the 46 failures with it had an error value in the answer cells; in most
+of the rest Mote seems to have misread the request and then confirmed its own reading. In every
+run that wrote macro code into the workbook instead of making the change (10 without the
+instruction, 8 with it), the task failed. This is our reading, not a graded result.
+
+The tested instruction also had a sentence about workbooks: "For a workbook, recalculate it and
+read the cells back, looking for errors and missing rows." `CHECK_RESULT` in `runtime.py` has since
+been rewritten to fit any task: make the change instead of only describing it, compare the result with
+the request rather than with the plan, and say which meaning was chosen. **The new wording has not
+been measured**, so it stays off. It was written after reading these failures, so a gain on the same
+326 tasks would prove little; test it on other kinds of work too.
 
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
