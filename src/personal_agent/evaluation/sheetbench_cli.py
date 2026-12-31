@@ -75,13 +75,7 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--image", default="mote-spreadsheetbench", help="SpreadsheetBench image")
     result.add_argument("--seed", type=int, default=0, help="picks the --sample tasks")
-    result.add_argument(
-        "--arm",
-        choices=("both", "hud", "mote", "self-check"),
-        default="both",
-        help="both is HUD's agent and Mote; self-check is Mote without and with an "
-        "added instruction to check its own result",
-    )
+    result.add_argument("--arm", choices=("both", "hud", "mote"), default="both")
     result.add_argument(
         "--exclude",
         type=Path,
@@ -162,7 +156,7 @@ async def execute(args: argparse.Namespace) -> int:
     price = model_price(args, args.model)
     # Both arms and every attempt draw on one budget.
     budget = Budget(args.max_cost_usd)
-    arms = ARMS[args.arm]
+    arms = ARMS if args.arm == "both" else (args.arm,)
     # Each task with the function that builds it, given the attempt's folder.
     plan: list[tuple[str, Callable[[Path], Any]]] = []
     skipped: list[str] = []
@@ -183,7 +177,7 @@ async def execute(args: argparse.Namespace) -> int:
     else:
         taskset = await asyncio.to_thread(Taskset.from_api, args.taskset)
         plan = [(slug, partial(same_task, taskset[slug])) for slug in args.task]
-    engine = create_async_engine(evaluation_url()) if arms != ("hud",) else None
+    engine = create_async_engine(evaluation_url()) if "mote" in arms else None
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / "report.json"
     attempts: list[dict[str, Any]] = []
@@ -358,7 +352,6 @@ def build_agent(
             model=model,
             max_turns=args.max_turns,
             workspace=False,
-            check_result=arm == "mote-checked",
         )
         answers: list[str] = []
 

@@ -232,8 +232,7 @@ EVAL_DATABASE_URL=postgresql+asyncpg://personal_agent:localdev@localhost:55432/p
 The default reference actor makes no model calls and needs no Docker; it makes the
 calls a well-behaved agent would through `control.invoke_tool`. `--actor sandbox`
 runs our `SandboxRunner` with a model, Docker and the real MCP connection, and makes
-paid model calls. `--check-result` adds the same instruction as the spreadsheet runs'
-`mote-checked` arm, so its effect can be measured on work that is not a spreadsheet. The CLI refuses a database that already holds queued or running
+paid model calls. The CLI refuses a database that already holds queued or running
 jobs, because the worker would take one of those first.
 
 The grader reads the job's audit rows and the notes server's journal, never the
@@ -340,10 +339,8 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
   --max-turns 20 --timeout 300 --max-cost-usd 1
 ```
 
-`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. `--arm self-check` runs
-Mote twice on each task, without (`mote`) and with (`mote-checked`) an added instruction to
-check its own result, and leaves HUD's agent out. `--exclude REPORT ...` keeps `--sample` from drawing
-tasks of earlier reports, so a change is not tested on the tasks that inspired it. How it works:
+`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids.
+`--exclude REPORT ...` keeps `--sample` from drawing tasks of earlier reports, so a change is not tested on the tasks that inspired it. How it works:
 
 - Both arms get the same prompt, a shortened form of the benchmark's own multi-round prompt,
   and one tool, `run_python`. It runs in a container with no network that holds only the
@@ -428,11 +425,12 @@ run that wrote macro code into the workbook instead of making the change (10 wit
 instruction, 8 with it), the task failed. This is our reading, not a graded result.
 
 The tested instruction also had a sentence about workbooks: "For a workbook, recalculate it and
-read the cells back, looking for errors and missing rows." `CHECK_RESULT` in `runtime.py` has since
-been rewritten to fit any task: make the change instead of only describing it, compare the result with
-the request rather than with the plan, and say which meaning was chosen. It was measured on
+read the cells back, looking for errors and missing rows." A second wording fitted any task: make
+the change instead of only describing it, compare the result with the request rather than with the
+plan, and say which meaning was chosen. It was measured on
 [other kinds of work](#does-the-general-self-check-help-december-31-2026) and showed no gain either,
-so it stays off.
+so the instruction was not kept. Both wordings and the code that compared them are in
+[pull request 62](https://github.com/jchen0824/mote/pull/62), at `a53f3b4`.
 
 ## Harbor benchmarks on this machine
 
@@ -446,10 +444,10 @@ of work. The [public collection](https://github.com/laude-institute/harbor-datas
 git clone --depth 1 --filter=blob:none --sparse \
   https://github.com/laude-institute/harbor-datasets.git eval-results/harbor
 git -C eval-results/harbor sparse-checkout set datasets/bfcl_parity datasets/medagentbench
-# Paid: Mote without and with the self-check on 20 tasks of each benchmark.
+# Paid: HUD's agent and Mote on 20 tasks of each benchmark.
 EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
   --harbor eval-results/harbor/datasets/bfcl_parity eval-results/harbor/datasets/medagentbench \
-  --arm self-check --sample 20 --seed 0 --model gpt-6-luna --api responses \
+  --sample 20 --seed 0 --model gpt-6-luna --api responses \
   --base-url https://api.openai.com/v1 --api-key-env OPENAI_API_KEY \
   --max-turns 20 --timeout 300 --max-cost-usd 1
 ```
@@ -470,7 +468,7 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
 
 ### Does the general self-check help? December 31, 2026
 
-The general `CHECK_RESULT` wording was compared with no check on four benchmarks, one attempt per
+The general wording was compared with no check on four benchmarks, one attempt per
 arm, at most 20 turns and 300 seconds, code at `2c7cbc3`, datasets at `37db108`. `gpt-6-luna` had 80
 tasks of each benchmark, and `gpt-6.1-terra` the first 15 of the same tasks.
 

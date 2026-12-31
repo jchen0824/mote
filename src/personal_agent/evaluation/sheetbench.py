@@ -38,14 +38,8 @@ from personal_agent.tools import ToolRegistry, load_registry
 
 from .browser_bridge import TOKEN_ENV
 
-# "mote-checked" is Mote with an added instruction to check its own result.
-Arm = Literal["hud", "mote", "mote-checked"]
-ARMS: dict[str, tuple[Arm, ...]] = {
-    "both": ("hud", "mote"),
-    "hud": ("hud",),
-    "mote": ("mote",),
-    "self-check": ("mote", "mote-checked"),
-}
+Arm = Literal["hud", "mote"]
+ARMS: tuple[Arm, ...] = ("hud", "mote")
 # Does Mote's work on one prompt with these tools and returns its final answer.
 Work = Callable[[str, ToolRegistry], Awaitable[str]]
 

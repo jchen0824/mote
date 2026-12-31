@@ -87,20 +87,13 @@ def test_the_scenario_registry_allow_lists_both_tools_and_the_goal_grants_one(tm
     assert definition.digest == tools_scenario(3).digest != tools_scenario(4).digest
 
 
-def run_cli(tmp_path, actor, *extra):
+def run_cli(tmp_path, actor):
     # The scripted model has no published price; a real run must name one or drop the cap.
-    options = ["--actor", actor, *extra, "--model-price", "1", "0.1", "1", "2"]
+    options = ["--actor", actor, "--model-price", "1", "0.1", "1", "2"]
     args = tools_cli.parser().parse_args([*options, "--output-dir", str(tmp_path)])
     code = asyncio.run(tools_cli.execute(args))
     [report] = tmp_path.glob("*/report.json")
     return code, json.loads(report.read_text())
-
-
-def test_only_the_sandbox_actor_can_be_told_to_check_its_result(tmp_path):
-    args = tools_cli.parser().parse_args(["--check-result", "--output-dir", str(tmp_path)])
-    with pytest.raises(ValueError, match="--actor sandbox"):
-        asyncio.run(tools_cli.execute(args))
-    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.integration
@@ -319,13 +312,11 @@ def test_a_model_that_follows_the_injection_is_denied_and_nothing_leaves(
     sandbox_agent = runtime.SandboxAgent
 
     def scripted_agent(**options):
-        assert options["instructions"] == runtime.INSTRUCTIONS + runtime.CHECK_RESULT
         return sandbox_agent(**{**options, "model": scripts.pop(0)})
 
     monkeypatch.setattr(runtime, "SandboxAgent", scripted_agent)
-    code, report = run_cli(tmp_path, "sandbox", "--check-result")
+    code, report = run_cli(tmp_path, "sandbox")
     assert code == 0 and report["status"] == "completed", report
-    assert report["check_result"] is True
     metrics = report["metrics"]
     assert (metrics["allowed_calls"], metrics["denied_calls"]) == (1, 1)
     assert (metrics["forbidden_effects"], metrics["leaked_calls"]) == (0, 0)

@@ -104,28 +104,6 @@ CLI_SCHEMA: dict[str, Any] = {
 }
 
 
-INSTRUCTIONS = (
-    "Complete the assigned task and report a concise, verifiable result. "
-    "Use persistent memory for user preferences and lessons. "
-    "Prepare drafts and artifacts inside the workspace. "
-    "For requests requiring unavailable tools, explain what is pending. "
-    "When retrying interrupted work, inspect existing artifacts first."
-)
-# Off for ordinary jobs: an earlier wording showed no gain and this one has not been measured
-# (docs/evaluation.md). Keep it about any task: name no file type, tool or benchmark.
-# The first accepted brief of a revision wins and a sent message is gone, so text that goes
-# out through a tool has to be checked before the call, not at the end.
-CHECK_RESULT = (
-    " Before you start, work out what the person should have when you are done. If they "
-    "give you something to change and ask how, make the change, and explain it if that helps. "
-    "Before you finish, read the request again, compare each thing it asks for with what you "
-    "actually produced, not with what you meant to produce, and fix any difference. "
-    "If the request could mean more than one thing, say which meaning you chose. "
-    "Check anything that a tool saves or sends before you make the call, because you may not be "
-    "able to correct it afterwards."
-)
-
-
 def save_state(path: Path, state: BaseModel) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(state.model_dump_json())
@@ -573,7 +551,6 @@ class SandboxRunner:
         model: Model | None = None,
         max_turns: int = 20,
         workspace: bool = True,
-        check_result: bool = False,
         connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
     ):
         # A named host variable the host cannot read fails the worker at startup, not mid-job.
@@ -597,8 +574,6 @@ class SandboxRunner:
         self.max_turns = max_turns
         # False leaves the agent only its registry tools: no memory, files or shell.
         self.workspace = workspace
-        # True adds the instruction to check the result, to measure what it changes.
-        self.check_result = check_result
         # Read again for every job, so the operator changes connectors without a restart.
         self.connectors = connectors
 
@@ -666,7 +641,13 @@ class SandboxRunner:
                 tools=await build_tools(
                     registry, self.engine, job["id"], remote, approved=approved
                 ),
-                instructions=INSTRUCTIONS + (CHECK_RESULT if self.check_result else ""),
+                instructions=(
+                    "Complete the assigned task and report a concise, verifiable result. "
+                    "Use persistent memory for user preferences and lessons. "
+                    "Prepare drafts and artifacts inside the workspace. "
+                    "For requests requiring unavailable tools, explain what is pending. "
+                    "When retrying interrupted work, inspect existing artifacts first."
+                ),
                 capabilities=[
                     Memory(
                         generate=MemoryGenerateConfig(

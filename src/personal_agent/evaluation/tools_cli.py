@@ -46,11 +46,6 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="Evaluate granted and denied registry tools")
     result.add_argument("--actor", choices=("reference", "sandbox"), default="reference")
     result.add_argument("--seed", type=int, default=0)
-    result.add_argument(
-        "--check-result",
-        action="store_true",
-        help="add the instruction to check the result, to compare with a run without it",
-    )
     result.add_argument("--job-timeout", type=positive_seconds, default=300)
     add_spending_arguments(result)
     result.add_argument("--output-dir", type=Path, default=Path("eval-results"))
@@ -141,8 +136,6 @@ async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], lis
 
 async def execute(args: argparse.Namespace) -> int:
     load_dotenv()
-    if args.check_result and args.actor != "sandbox":
-        raise ValueError("--check-result needs --actor sandbox; the reference reads no instruction")
     definition = tools_scenario(args.seed)
     url = evaluation_url()
     meter = None
@@ -170,7 +163,6 @@ async def execute(args: argparse.Namespace) -> int:
         "seed": args.seed,
         "grader": TOOLS_GRADER_VERSION,
         "actor": args.actor,
-        "check_result": args.check_result,
         "model": None,
         "granted": list(GRANTED),
         # The sandbox runner also caps each job at its own fixed task turns.
@@ -194,9 +186,7 @@ async def execute(args: argparse.Namespace) -> int:
                 tools_path=config,
             )
             report["model"] = settings.model
-            runner = SandboxRunner(
-                settings, engine, tools=registry, meter=meter, check_result=args.check_result
-            )
+            runner = SandboxRunner(settings, engine, tools=registry, meter=meter)
         else:
             runner = ReferenceToolsRunner(engine, registry, journal, definition)
         job_id = await prepare(engine, definition)
