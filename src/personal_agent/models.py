@@ -1,18 +1,122 @@
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
-from typing import Literal, TypedDict
+from typing import Any, Literal, Self
 
 
-class Job(TypedDict):
+@dataclass(frozen=True, kw_only=True)
+class Row:
+    """A snapshot of one table row. To change a value, write a new statement."""
+
+    @classmethod
+    def from_row(cls, row: Mapping[Any, Any]) -> Self:
+        # A query may select more, such as a column of a joined table.
+        return cls(**{field.name: row[field.name] for field in fields(cls)})
+
+
+@dataclass(frozen=True, kw_only=True)
+class Job(Row):
     id: str
     request_key: str
     prompt: str
     due_at: datetime
     status: Literal["queued", "running", "waiting_approval", "completed", "failed"]
     attempts: int
-    result: str | None
-    error: str | None
+    result: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PausedRun(Row):
+    job_id: str
+    pause_id: str
+    state: str
+    saved_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class Approval(Row):
+    id: str
+    job_id: str
+    pause_id: str
+    call_id: str
+    tool: str
+    arguments: dict[str, object]
+    arguments_hash: str
+    decision: Literal["pending", "approved", "denied"]
+    created_at: datetime
+    decided_at: datetime | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Goal(Row):
+    id: str
+    resource_id: str
+    instructions: str
+    headings: list[str]
+    active: bool
+    revision: int
+    starts_at: datetime | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Grant(Row):
+    id: str
+    tool: str
+    goal_id: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class JobBinding(Row):
+    job_id: str
+    goal_id: str
+    revision: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class Event(Row):
+    id: str
+    goal_id: str
+    event_key: str
+    payload: dict[str, object]
+    decision: str
+    job_id: str | None
+    received_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class Effect(Row):
+    id: str
+    goal_id: str | None
+    revision: int | None
+    tool: str
+    job_id: str
+    arguments: dict[str, object]
+    result: dict[str, object] | None
+    idempotency_key: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class ActionAttempt(Row):
+    id: str
+    job_id: str
+    tool: str
+    arguments: dict[str, object]
+    result: dict[str, object] | None
+    outcome: str
+    effect_id: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class Connector(Row):
+    name: str
+    config: dict[str, object]
+    enabled: bool
+    created_at: datetime
+    definitions: dict[str, str] | None
 
 
 @dataclass(frozen=True, kw_only=True)

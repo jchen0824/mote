@@ -66,7 +66,7 @@ def test_a_tool_that_answers_with_nul_is_recorded_and_not_called_again(database,
 
             async def runner(job):
                 async with runtime.mcp_tools(registry) as remote:
-                    tools = await runtime.build_tools(registry, engine, job["id"], remote)
+                    tools = await runtime.build_tools(registry, engine, job.id, remote)
                     replies.append(await call(tools, json.dumps({"text": "ready"})))
                 if len(replies) == 1:
                     raise RuntimeError("the worker failed after the call")
@@ -100,14 +100,14 @@ def test_an_answer_that_cannot_be_stored_does_not_stop_the_queue(database, bad, 
             await enqueue(engine, "Second", datetime.now(UTC), "second")
 
             async def runner(job):
-                answer = f"{job['prompt']}{bad}"
+                answer = f"{job.prompt}{bad}"
                 if early:
                     await record_answer(engine, job, answer)
                 return answer
 
             assert await run_once(engine, runner) == "completed"
             assert await run_once(engine, runner) == "completed"
-            finished = [(job["result"], job["attempts"]) for job in await list_jobs(engine)]
+            finished = [(job.result, job.attempts) for job in await list_jobs(engine)]
             assert finished == [("First\ufffd", 1), ("Second\ufffd", 1)]
         finally:
             await engine.dispose()
@@ -143,7 +143,7 @@ def test_the_operator_approves_the_arguments_that_run(database, tmp_path, bad):
             async def resume(job):
                 async with runtime.mcp_tools(registry) as remote:
                     tools = await runtime.build_tools(
-                        registry, engine, job["id"], remote, approved={"call_1": request["id"]}
+                        registry, engine, job.id, remote, approved={"call_1": request["id"]}
                     )
                     reply = await call(tools, json.dumps(arguments))
                 assert reply["outcome"] == "accepted"
@@ -170,7 +170,7 @@ def test_malformed_arguments_with_nul_are_audited(database, tmp_path):
 
             async def runner(job):
                 async with runtime.mcp_tools(registry) as remote:
-                    tools = await runtime.build_tools(registry, engine, job["id"], remote)
+                    tools = await runtime.build_tools(registry, engine, job.id, remote)
                     reply = await call(tools, '{"text": "\x00')
                 assert reply == {"outcome": "denied_invalid_arguments"}
                 return "done"

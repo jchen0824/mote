@@ -58,16 +58,14 @@ class SandboxActor:
             + "\nObservation:\n"
             + json.dumps(asdict(observation))
         )
-        job: Job = {
-            "id": str(uuid4()),
-            "request_key": str(uuid4()),
-            "prompt": prompt,
-            "due_at": datetime.now(UTC),
-            "status": "running",
-            "attempts": 1,
-            "result": None,
-            "error": None,
-        }
+        job = Job(
+            id=str(uuid4()),
+            request_key=str(uuid4()),
+            prompt=prompt,
+            due_at=datetime.now(UTC),
+            status="running",
+            attempts=1,
+        )
         envelope = ActionEnvelope.model_validate_json(
             require_finished_output(await self.runner(job))
         )

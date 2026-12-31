@@ -112,7 +112,9 @@ async def stop(engine: AsyncEngine, job_id: str, error: str) -> None:
 
 async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], list[Attempt]]:
     async with engine.connect() as connection:
-        job = (await connection.execute(select(jobs).where(jobs.c.id == job_id))).mappings().one()
+        job = Job.from_row(
+            (await connection.execute(select(jobs).where(jobs.c.id == job_id))).mappings().one()
+        )
         # The audit row shortens long text; an accepted call's effect keeps the full
         # arguments the tool received, so the grader compares those.
         rows = (
@@ -129,9 +131,9 @@ async def outcome(engine: AsyncEngine, job_id: str) -> tuple[dict[str, Any], lis
                 .where(control.attempts.c.job_id == job_id)
                 .order_by(control.attempts.c.created_at)
             )
-        ).mappings()
-        attempts = [Attempt(r["tool"], dict(r["arguments"]), r["outcome"]) for r in rows]
-    return {"status": job["status"], "error": job["error"], "attempts": job["attempts"]}, attempts
+        ).all()
+        attempts = [Attempt(tool, arguments, result) for tool, result, arguments in rows]
+    return {"status": job.status, "error": job.error, "attempts": job.attempts}, attempts
 
 
 async def execute(args: argparse.Namespace) -> int:

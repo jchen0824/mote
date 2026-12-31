@@ -638,9 +638,7 @@ class SandboxRunner:
                 name="Personal assistant",
                 model=task_model,
                 output_type=self.output_type,
-                tools=await build_tools(
-                    registry, self.engine, job["id"], remote, approved=approved
-                ),
+                tools=await build_tools(registry, self.engine, job.id, remote, approved=approved),
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
                     "Use persistent memory for user preferences and lessons. "
@@ -664,12 +662,12 @@ class SandboxRunner:
             )
             conversation = SQLAlchemySession(
                 # The SDK also uses this ID as the memory rollout filename.
-                f"task-{job['id']}",
+                f"task-{job.id}",
                 engine=self.engine,
                 create_tables=True,
             )
-            paused = await paused_run(self.engine, job["id"]) if self.resumable else None
-            start: str | RunState[None] = job["prompt"]
+            paused = await paused_run(self.engine, job.id) if self.resumable else None
+            start: str | RunState[None] = job.prompt
             if paused is not None:
                 start = await RunState.from_string(agent, paused.state)
                 available = {tool.name for tool in agent.tools}
@@ -819,9 +817,9 @@ def take_approval(
 ) -> str | None:
     """Hand a resumed call its approval id once.
 
-    The SDK treats a call id it approved as approved for the rest of the run, so a
-    provider that repeats the id would run again without pausing. Taking the id out
-    on first use leaves a repeat with none, and the executor refuses it.
+    The SDK treats a call id it approved as approved for the rest of the run. It also
+    skips or fails a repeat of that id before the tool, but Mote does not rely on that:
+    taking the id out on first use leaves a repeat with none, and the executor refuses it.
     """
     return approved.pop(context.tool_call_id, None) if approved is not None else None
 

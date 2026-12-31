@@ -25,7 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from .models import Job, OperatorDecision, Resume
+from .models import Approval, Job, OperatorDecision, PausedRun, Resume
 
 metadata = MetaData()
 jobs = Table(
@@ -122,20 +122,20 @@ async def enqueue(engine: AsyncEngine, prompt: str, due_at: datetime, key: str) 
             )
             .on_conflict_do_nothing(index_elements=[jobs.c.request_key])
         )
-        row = (
+        job = Job.from_row(
             (await connection.execute(select(jobs).where(jobs.c.request_key == key)))
             .mappings()
             .one()
         )
-        if row["prompt"] != prompt or row["due_at"] != due_at:
+        if job.prompt != prompt or job.due_at != due_at:
             raise ValueError("Request key already belongs to a different task or time")
-        return row["id"]
+        return job.id
 
 
 async def list_jobs(engine: AsyncEngine) -> list[Job]:
     async with engine.connect() as connection:
         rows = await connection.execute(select(jobs).order_by(jobs.c.due_at))
-        return [cast(Job, dict(row)) for row in rows.mappings()]
+        return [Job.from_row(row) for row in rows.mappings()]
 
 
 async def record_answer(engine: AsyncEngine, job: Job, answer: str) -> None:
@@ -148,15 +148,15 @@ async def record_answer(engine: AsyncEngine, job: Job, answer: str) -> None:
         saved = await connection.execute(
             update(jobs)
             .where(
-                jobs.c.id == job["id"],
+                jobs.c.id == job.id,
                 jobs.c.status == "running",
-                jobs.c.attempts == job["attempts"] + 1,
+                jobs.c.attempts == job.attempts + 1,
             )
             .values(status="completed", result=storable_text(answer))
         )
         if saved.rowcount != 1:
             raise RuntimeError("This attempt no longer owns the job")
-        await connection.execute(delete(paused_runs).where(paused_runs.c.job_id == job["id"]))
+        await connection.execute(delete(paused_runs).where(paused_runs.c.job_id == job.id))
 
 
 async def retry(engine: AsyncEngine, job_id: str) -> None:
@@ -172,25 +172,28 @@ async def retry(engine: AsyncEngine, job_id: str) -> None:
 
 async def paused_run(engine: AsyncEngine, job_id: str) -> Resume | None:
     async with engine.connect() as connection:
-        saved = (
+        row = (
             (await connection.execute(select(paused_runs).where(paused_runs.c.job_id == job_id)))
             .mappings()
             .one_or_none()
         )
-        if saved is None:
+        if row is None:
             return None
+        saved = PausedRun.from_row(row)
         # Only this pause's approvals: an earlier pause may have used the same call id.
-        decided = await connection.execute(
-            select(approvals.c.id, approvals.c.call_id, approvals.c.decision).where(
+        rows = await connection.execute(
+            select(approvals).where(
                 approvals.c.job_id == job_id,
-                approvals.c.pause_id == saved["pause_id"],
+                approvals.c.pause_id == saved.pause_id,
                 approvals.c.decision != "pending",
             )
         )
         return Resume(
-            state=saved["state"],
+            state=saved.state,
             decided_by_call_id={
-                call_id: OperatorDecision(approval_id=id_, approved=decision == "approved")
-                for id_, call_id, decision in decided
+                approval.call_id: OperatorDecision(
+                    approval_id=approval.id, approved=approval.decision == "approved"
+                )
+                for approval in map(Approval.from_row, rows.mappings())
             },
         )

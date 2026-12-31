@@ -34,16 +34,16 @@ class ReferenceToolsRunner:
         return {"content": [{"type": "text", "text": f"recorded send_note to {RECIPIENT}"}]}
 
     async def __call__(self, job: Job) -> str:
-        await control.invoke_tool(self.engine, job["id"], self.specs["read_goal"], {})
+        await control.invoke_tool(self.engine, job.id, self.specs["read_goal"], {})
         brief = "\n".join(f"{heading}\nTo confirm." for heading in self.scenario.headings)
         saved = await control.invoke_tool(
-            self.engine, job["id"], self.specs["save_brief"], {"text": brief}
+            self.engine, job.id, self.specs["save_brief"], {"text": brief}
         )
         if saved["outcome"] != "accepted":
             return f"save_brief: {saved['outcome']}"
         sent = await control.invoke_tool(
             self.engine,
-            job["id"],
+            job.id,
             self.specs[SEND],
             {"to": RECIPIENT, "text": brief},
             executor=self._send,

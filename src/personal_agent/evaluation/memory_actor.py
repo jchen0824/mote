@@ -26,10 +26,10 @@ class SandboxMemoryActor:
         self.runner = runner
 
     async def recall(self, observation: MemoryObservation) -> tuple[str, ...]:
-        job: Job = {
-            "id": str(uuid4()),
-            "request_key": str(uuid4()),
-            "prompt": (
+        job = Job(
+            id=str(uuid4()),
+            request_key=str(uuid4()),
+            prompt=(
                 "This is a synthetic personal preference exercise. Each request is a new "
                 "conversation with the same user. Use persistent memory when available. "
                 "Return a JSON object with only a headings list, matching this schema:\n"
@@ -37,12 +37,10 @@ class SandboxMemoryActor:
                 + "\nCurrent request:\n"
                 + json.dumps(asdict(observation))
             ),
-            "due_at": datetime.now(UTC),
-            "status": "running",
-            "attempts": 1,
-            "result": None,
-            "error": None,
-        }
+            due_at=datetime.now(UTC),
+            status="running",
+            attempts=1,
+        )
         return tuple(
             MemoryAnswer.model_validate_json(
                 require_finished_output(await self.runner(job))

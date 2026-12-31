@@ -13,7 +13,7 @@ whose definition no longer matches. Only the operator's CLI writes these tables.
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from .control import grants
 from .credentials import CredentialError, UnreadableCredentialError, seal, unseal
+from .models import Connector
 from .store import approvals, paused_runs, storable_object
 from .tools import (
     HttpServer,
@@ -249,9 +250,10 @@ async def registry_of(engine: AsyncEngine, name: str) -> ToolRegistry:
 
 
 async def listing(engine: AsyncEngine) -> list[dict[str, object]]:
+    token_saved_at = credentials.c.saved_at.label("token_saved_at")
     async with engine.connect() as connection:
         rows = await connection.execute(
-            select(connectors, credentials.c.saved_at.label("token_saved_at"))
+            select(connectors, token_saved_at)
             .outerjoin(
                 credentials,
                 (credentials.c.connector == connectors.c.name)
@@ -261,13 +263,15 @@ async def listing(engine: AsyncEngine) -> list[dict[str, object]]:
         )
         return [
             {
-                **row,
+                **asdict(connector),
                 "definitions": {
                     tool: json.loads(definition)
-                    for tool, definition in (row["definitions"] or {}).items()
+                    for tool, definition in (connector.definitions or {}).items()
                 },
+                "token_saved_at": row[token_saved_at],
             }
             for row in rows.mappings()
+            for connector in (Connector.from_row(row),)
         ]
 
 

@@ -158,7 +158,7 @@ say why in its comment. Never weaken a property to make a run pass.
 
 | Guard constant | Snippet `check.py` looks for |
 | --- | --- |
-| `GuardDecideChecksPending` | `request["decision"] != "pending"` in `decide_approval` |
+| `GuardDecideChecksPending` | `request.decision != "pending"` in `decide_approval` |
 | `GuardDecideChecksWaiting` | `status != "waiting_approval"` in `decide_approval` |
 | `GuardDecideLocksJob` | `.where(jobs.c.id == job_id).with_for_update()` in `decide_approval` |
 | `GuardExecChecksApproved` | `await _approved(connection, job_id, spec, arguments, approval_id)` twice in `_decide`, once in `_decide_plain` |
@@ -167,7 +167,7 @@ say why in its comment. Never weaken a property to make a run pass.
 | `GuardSdkPausesCall` | `replace(tool, needs_approval=True)` for `approval.get(tool.name) == "always"` in `build_tools` |
 | `GuardWorkerSkipsWaiting` | `jobs.c.status.in_(["queued", "running"])` in `run_once` |
 | `GuardResumeHonorsDecisions` | `if decided.approved: approved[call.call_id or ""] = decided.approval_id` then `start.approve(call) else: start.reject(call` in `runtime.py` |
-| `GuardResumeReadsThisPause` | `approvals.c.pause_id == saved["pause_id"]` in `store.paused_run` |
+| `GuardResumeReadsThisPause` | `approvals.c.pause_id == saved.pause_id` in `store.paused_run` |
 | `PauseKeysByCallId` | a `_pause` upsert whose `index_elements` name `call_id` (printed `yes`/`no`; `no` today) |
 | `PauseReopensDecided` | a `_pause` upsert that sets `"decision"` on conflict (printed `yes`/`no`; `no` today) |
 

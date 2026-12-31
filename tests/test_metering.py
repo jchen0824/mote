@@ -108,7 +108,7 @@ def test_the_cli_needs_a_price_or_no_cap_for_an_unknown_model():
 
 
 @pytest.fixture
-def run_job(tmp_path, monkeypatch):
+def run_job(a_job, tmp_path, monkeypatch):
     """Run one job through the real runner and SDK memory phases, with a scripted model.
 
     A local-process sandbox stands in for Docker, so this needs neither Docker nor a key.
@@ -142,7 +142,7 @@ def run_job(tmp_path, monkeypatch):
                     meter=meter,
                     on_answer=on_answer,
                 )
-                return await runner({"id": "metered", "prompt": "Remember I like Status"})
+                return await runner(a_job("metered", "Remember I like Status"))
             finally:
                 await engine.dispose()
 
@@ -207,7 +207,7 @@ def test_the_answer_is_handed_over_before_memory_generation(run_job):
     seen = []
 
     async def on_answer(job, answer):
-        seen.append((job["id"], answer, len(model.calls)))
+        seen.append((job.id, answer, len(model.calls)))
 
     steps = [
         says("Done", used(1, 1)),

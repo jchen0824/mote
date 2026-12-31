@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from personal_agent import schema
 from personal_agent.config import Settings
 from personal_agent.metering import Budget, UsageMeter
-from personal_agent.models import require_finished_output
+from personal_agent.models import Job, require_finished_output
 from personal_agent.store import enqueue
 from personal_agent.tools import ToolRegistry
 from personal_agent.worker import run_once
@@ -300,8 +300,8 @@ def build_agent(
         )
         answers: list[str] = []
 
-        async def run(job: Any) -> str:
-            if job["id"] != job_id:
+        async def run(job: Job) -> str:
+            if job.id != job_id:
                 raise RuntimeError("The evaluation database was given another job mid-run")
             answers.append(require_finished_output(await runner(job)))
             return answers[-1]
