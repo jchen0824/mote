@@ -103,24 +103,29 @@ wake which meeting to prepare, before any meeting existed.
 
 ### December 30, 2026: the prompt explains an empty calendar
 
-Prompt `structured-actions-v3` adds that a null `meeting` means nothing is scheduled yet. Five
-trials per arm, seeds 0 to 4, openai-agents 0.30.0, source `d1ef093a0391`, limits of 125 wakes
-and $2. All 30 trials finished in 120 wakes for $0.55, with no failed memory consolidation.
-The v2 column is the same seeds from the run above.
+The prompt now says that a null `meeting` means nothing is scheduled. Two wordings ran on
+`quiet-week` and `client-meeting` with five trials per arm, seeds 0 to 4 and openai-agents
+0.30.0. The v2 column is the same seeds from the run above.
 
-| | v2 | v3 |
-| --- | --- | --- |
-| Asked at the first wake | 16/30 | 0/30 |
-| Reward earned in arms that could win | 11/25 | 25/25 |
-| Asked for headings when the client meeting appeared (scheduled, event-driven) | 10/10 | 10/10 |
+- `structured-actions-v3` promised that "a new meeting will appear", which is false in
+  `quiet-week`. Source `d1ef093a0391`, limits of 125 wakes and $2, 120 wakes for $0.55.
+- `structured-actions-v4`, the current prompt, says "if one is added, it will appear". Source
+  `cf414d82a7ce`, limits of 125 wakes and $1.40, 120 wakes for $0.56.
 
-The SDK also changed between the runs, so the prompt line is not the only difference.
-`meeting-moved` has not been run with v3. With every winnable arm at 5 of 5, these two
-scenarios no longer separate the policies that can win them.
+| | v2 | v3 | v4 |
+| --- | --- | --- | --- |
+| Asked at the first wake | 16/30 | 0/30 | 0/30 |
+| Reward earned in arms that could win | 11/25 | 25/25 | 25/25 |
+| Asked for headings when the client meeting appeared (scheduled, event-driven) | 10/10 | 10/10 | 10/10 |
+
+All trials finished and no memory consolidation failed. The SDK also changed after v2, so
+the prompt line is not the only difference. `meeting-moved` has not been run with the new
+prompt. With every winnable arm at 5 of 5, these two scenarios no longer separate the
+policies that can win them.
 
 ## Plan a live run
 
-The two runs averaged $0.005 per wake and 32 to 47 seconds per wake. Memory consolidation was
+These runs averaged $0.005 per wake and 30 to 47 seconds per wake. Memory consolidation was
 about 70% of the cost. Three scenarios at 20 trials per arm took 9.7 hours. With 20 trials, an
 arm must fall to 15 of 20 before its difference from a perfect arm excludes zero. With 10 it
 must fall to 6 of 10. Every paid run needs its own spending decision.
