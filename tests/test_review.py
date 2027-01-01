@@ -101,10 +101,31 @@ def test_ratings_from_another_page_are_refused(runs):
         review.summarize(ratings, other)
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "separate"),
+    [
+        ("provenance", "source_sha256", True),
+        ("provenance", "lockfile_sha256", True),
+        ("limits", "max_wakes", True),
+        ("provenance", "git_commit", False),
+        ("limits", "max_cost_usd", False),
+    ],
+)
+def test_trials_of_other_code_or_limits_are_another_arm(runs, section, field, separate):
+    report = next(r for r in reports(runs) if r["policy"] == "event-driven")
+    other = {**report, section: {**report[section], field: "other"}}
+    items, key = review.blind([report, other], random.Random(0))
+    ratings = {"review": key["review"], "ratings": {item.label: GOOD for item in items}}
+    summary = review.summarize(ratings, key)
+    assert len(summary["arms"]) == len(summary["setups"]) == (2 if separate else 1)
+    assert (f"{field} other" in review.table(summary)) is separate
+
+
 def test_scoring_counts_a_trial_without_a_brief_as_not_useful():
     key = {
         "review": "review-1",
         "rubric": review.RUBRIC_VERSION,
+        "setups": {},
         "items": {"brief-001": {"arm": "a"}, "brief-002": {"arm": "b"}, "brief-003": {"arm": "b"}},
         "without_brief": [{"arm": "a"}, {"arm": "c"}],
     }
@@ -131,6 +152,7 @@ def test_the_key_stays_closed_until_every_brief_is_rated(ratings, problem):
     key = {
         "review": "review-1",
         "rubric": review.RUBRIC_VERSION,
+        "setups": {},
         "items": {"brief-001": {"arm": "a"}},
         "without_brief": [],
     }

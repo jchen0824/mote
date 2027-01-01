@@ -6,6 +6,7 @@ rater leaves closed until every brief is rated.
 """
 
 import argparse
+import hashlib
 import json
 import random
 from collections import defaultdict
@@ -51,10 +52,23 @@ class Item:
     brief: str
 
 
+def setup_of(report: Mapping[str, Any]) -> dict[str, Any]:
+    """The code and limits a trial ran with."""
+    # The commit can move without touching the package, and a trial cut off by the cap is left out.
+    ignored = {"git_commit", "git_status", "max_cost_usd"}
+    recorded = {**report["provenance"], **report["limits"]}
+    return {name: value for name, value in recorded.items() if name not in ignored}
+
+
+def setup_id(report: Mapping[str, Any]) -> str:
+    recorded = json.dumps(setup_of(report), sort_keys=True)
+    return hashlib.sha256(recorded.encode()).hexdigest()[:8]
+
+
 def arm_of(report: Mapping[str, Any]) -> str:
-    return " / ".join(
-        str(report[name]) for name in ("scenario", "policy", "memory_mode", "model", "actor_prompt")
-    )
+    """Trials share an arm only if they also ran the same code under the same limits."""
+    names = ("scenario", "policy", "memory_mode", "model", "actor_prompt")
+    return " / ".join([*(str(report[name]) for name in names), f"setup {setup_id(report)}"])
 
 
 def matching_scenario(report: Mapping[str, Any]) -> Scenario:
@@ -88,10 +102,12 @@ def blind(
     """Shuffle the briefs and label them by position. Trials without one go to the key only."""
     found: list[tuple[Mapping[str, Any], Scenario, str]] = []
     absent: list[dict[str, Any]] = []
+    setups: dict[str, dict[str, Any]] = {}
     for report in reports:
         definition = matching_scenario(report)
         if definition.expected.brief is None:
             continue
+        setups[setup_id(report)] = setup_of(report)
         brief = final_brief(report, definition)
         if brief is None:
             absent.append({"arm": arm_of(report), "seed": report["seed"]})
@@ -122,6 +138,7 @@ def blind(
     return items, {
         "review": str(uuid4()),
         "rubric": RUBRIC_VERSION,
+        "setups": setups,
         "items": key,
         "without_brief": absent,
     }
@@ -170,7 +187,7 @@ def summarize(ratings: Mapping[str, Any], key: Mapping[str, Any]) -> dict[str, A
             "wrong": sum(a["wrong"] for a in scores),
             "missing": sum(a["missing"] for a in scores),
         }
-    return {"rubric": key["rubric"], "arms": arms}
+    return {"rubric": key["rubric"], "setups": key["setups"], "arms": arms}
 
 
 def table(summary: Mapping[str, Any]) -> str:
@@ -185,6 +202,9 @@ def table(summary: Mapping[str, Any]) -> str:
             f"| {arm} | {row['useful']}/{row['trials']} | {low:.0%} to {high:.0%} | {mean} "
             f"| {row['wrong']} | {row['missing']} | {row['without_brief']} |"
         )
+    for name, setup in sorted(summary["setups"].items()):
+        recorded = ", ".join(f"{field} {value}" for field, value in setup.items())
+        lines += ["", f"Setup {name}: {recorded}"]
     return "\n".join(lines)
 
 

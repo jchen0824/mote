@@ -30,7 +30,12 @@ uv run personal-agent-review score ratings.json eval-results/review-1/key.json
    ratings from any other page, because every page uses the same labels.
 
 `make` accepts several run directories, so a run with `--memory reset` can go on the same page.
-It refuses a report whose week has changed since the run, and leaves out attempts that were
+
+Trials share an arm only if they also ran the same code under the same limits, so a comparison
+of two versions stays two rows. Each row names its setup, and `score` lists every setup's source
+and lockfile hashes, versions and limits below the table.
+
+`make` refuses a report whose week has changed since the run, and leaves out attempts that were
 killed or cut off by the spending cap.
 
 ## Rubric `brief-usefulness-v1`
