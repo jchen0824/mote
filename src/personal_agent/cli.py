@@ -197,15 +197,19 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     return report
 
 
+def spelled_out(text: str, keep: str = "") -> str:
+    """Text for a terminal, with every character that would not show, or would redraw it, named."""
+    return "".join(
+        char if char.isprintable() or char in keep else ascii(char)[1:-1] for char in text
+    )
+
+
 def readable(content: bytes) -> str:
-    """A file's text for a terminal. What would not show, or would redraw it, is spelled out."""
     try:
         text = content.decode()
     except UnicodeDecodeError:
         return f"({len(content)} bytes, not text)"
-    return "".join(
-        char if char.isprintable() or char in "\n\t" else ascii(char)[1:-1] for char in text
-    )
+    return spelled_out(text, keep="\n\t")
 
 
 async def manage_plugin(engine: AsyncEngine, args: Namespace) -> object:
@@ -290,7 +294,7 @@ async def execute(args: argparse.Namespace) -> None:
             print(json.dumps(await manage_connector(engine, settings, args), default=str, indent=2))
         elif args.command == "plugin" and args.action == "show":
             for path, content in await plugins.show(engine, args.name):
-                print(f"===== {path} =====\n{readable(content)}")
+                print(f"===== {spelled_out(path)} =====\n{readable(content)}")
         elif args.command == "plugin":
             print(json.dumps(await manage_plugin(engine, args), default=str, indent=2))
         elif args.command == "pause-goal":
