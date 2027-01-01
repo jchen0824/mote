@@ -24,7 +24,7 @@ Effect = Literal["none", "local", "external"]
 Approval = Literal["never", "always"]
 Grant = Literal["none", "goal", "global"]
 Dedupe = Literal["revision", "arguments"]
-Kind = Literal["builtin", "mcp_stdio", "mcp_http", "host_cli"]
+Kind = Literal["builtin", "mcp_stdio", "mcp_http", "host_cli", "skills"]
 Auth = Literal["token", "oauth"]
 BuiltinName = Literal["read_goal", "save_brief", "notify"]
 
@@ -61,6 +61,10 @@ BUILTIN_SPECS: dict[BuiltinName, ToolSpec] = {
     ),
     "notify": ToolSpec("notify", "builtin", "builtin", "local", "never", "goal", "revision"),
 }
+
+# Saves a skill the agent wrote as a draft. The runner offers it to a job that holds a grant for
+# it; no configuration names it, and it has no override.
+PROPOSE_SKILL = ToolSpec("propose_skill", "skills", "skills", "local", "never", "goal", "arguments")
 
 
 class Strict(BaseModel):
@@ -283,7 +287,7 @@ def _spec(
 ) -> ToolSpec:
     if not NAME_PATTERN.match(name):
         _fail(source, f"tool {name!r}: name must match {NAME_PATTERN.pattern}")
-    if name in BUILTIN_SPECS:
+    if name in BUILTIN_SPECS or name == PROPOSE_SKILL.name:
         # Built-in checks and policies are keyed by name; a lookalike must not inherit them.
         _fail(source, f"tool {name!r}: name is reserved for a built-in tool")
     if effect == "external" and approval is None:

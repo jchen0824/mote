@@ -485,6 +485,15 @@ async def _granted(connection: AsyncConnection, spec: ToolSpec, goal_id: str | N
     )
 
 
+async def holds_grant(engine: AsyncEngine, job_id: str, spec: ToolSpec) -> bool:
+    """Say whether to offer a job this tool. `invoke_tool` checks the grant again on each call."""
+    async with engine.connect() as connection:
+        goal_id = await connection.scalar(
+            select(bindings.c.goal_id).where(bindings.c.job_id == job_id)
+        )
+        return await _granted(connection, spec, goal_id)
+
+
 async def _approved(
     connection: AsyncConnection,
     job_id: str,

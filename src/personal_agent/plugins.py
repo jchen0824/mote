@@ -7,7 +7,9 @@ operator added is what jobs read, whatever later happens to the folder.
 
 A skill is text and files for the sandbox, and grants nothing: `allowed-tools` in its
 frontmatter is not read, and a tool it mentions still needs its own grant and approval.
-Only the operator's CLI writes these tables.
+The operator's CLI writes these tables, and so does `propose`, which saves a skill the agent
+wrote. Such a draft is turned off, is never changed afterwards, and only the operator can turn
+it on.
 """
 
 import json
@@ -52,6 +54,9 @@ plugins = Table(
     Column("version", String),
     Column("description", String),
     Column("enabled", Boolean, nullable=False),
+    # The job whose agent wrote it, or NULL for a plugin the operator added. Not a foreign key:
+    # checking one would wait for the job's row, which the call that writes this has locked.
+    Column("written_by_job", String),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
 )
 skills = Table(
@@ -84,6 +89,12 @@ SKIPPED = frozenset({".git", ".DS_Store", "__pycache__", MANIFEST.parts[0]})
 # Every file is copied to the database, and a loaded skill to the sandbox.
 MAX_FILES = 500
 MAX_BYTES = 5 * 1024 * 1024
+# A skill the agent writes is an argument of its tool call, which the audit log keeps.
+MAX_WRITTEN_FILES = 20
+MAX_WRITTEN_CHARS = 100_000
+# Drafts the operator has not turned on. Past this the agent has to wait for them to decide.
+MAX_DRAFTS = 20
+WRITTEN_PATH = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*")
 SKILL_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # Looser than the format asks, because published plugins are. It is still one path segment.
 PLUGIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -138,6 +149,18 @@ class Manifest(BaseModel):
 class Frontmatter(BaseModel):
     name: Annotated[str, AfterValidator(_skill_name)]
     description: Annotated[str, AfterValidator(_description)]
+
+
+class WrittenFile(BaseModel):
+    path: str
+    content: str
+
+
+class WrittenSkill(Frontmatter):
+    """A skill as the agent hands it over; Mote writes the SKILL.md from it."""
+
+    instructions: str
+    files: list[WrittenFile] = []
 
 
 @dataclass(frozen=True)
@@ -284,7 +307,9 @@ def read_plugin(path: Path) -> PluginFolder:
     )
 
 
-async def add(engine: AsyncEngine, plugin: PluginFolder) -> dict[str, object]:
+async def add(
+    engine: AsyncEngine, plugin: PluginFolder, written_by_job: str | None = None
+) -> dict[str, object]:
     """Save a new plugin, turned off, and report what the operator is about to turn on.
 
     There is no edit: to change a plugin, remove it and add it again.
@@ -297,6 +322,7 @@ async def add(engine: AsyncEngine, plugin: PluginFolder) -> dict[str, object]:
                 version=plugin.version,
                 description=plugin.description,
                 enabled=False,
+                written_by_job=written_by_job,
             )
             .on_conflict_do_nothing(index_elements=[plugins.c.name])
         )
@@ -330,6 +356,85 @@ async def add(engine: AsyncEngine, plugin: PluginFolder) -> dict[str, object]:
         ],
         "not_loaded": plugin.not_loaded,
     }
+
+
+def read_written(arguments: Mapping[str, object]) -> SkillFolder:
+    """Check a skill the agent wrote, and lay it out as the folder the operator could add."""
+    source = Path("skill")
+    skill = _check(WrittenSkill, source, arguments)
+    if not skill.instructions.strip():
+        _fail(source, "instructions: must not be empty")
+    if len(skill.files) > MAX_WRITTEN_FILES:
+        _fail(source, f"files: use at most {MAX_WRITTEN_FILES}")
+    if len(skill.instructions) + sum(len(f.content) for f in skill.files) > MAX_WRITTEN_CHARS:
+        _fail(source, f"is larger than {MAX_WRITTEN_CHARS} characters")
+    front = yaml.safe_dump(
+        {"name": skill.name, "description": skill.description}, sort_keys=False, allow_unicode=True
+    )
+    files = {SKILL_FILE: f"---\n{front}---\n\n{skill.instructions.strip()}\n".encode()}
+    for file in skill.files:
+        if len(file.path) > 200 or not WRITTEN_PATH.fullmatch(file.path):
+            _fail(source, f"files: {file.path!r} must be a plain relative path")
+        if file.path in files:
+            _fail(source, f"files: {file.path!r} is there twice; SKILL.md holds the instructions")
+        files[file.path] = file.content.encode()
+    for path in files:
+        if any(parent.as_posix() in files for parent in PurePosixPath(path).parents):
+            _fail(source, f"files: {path!r} is inside another file")
+    return SkillFolder(skill.name, skill.description, files, ignored_fields=())
+
+
+async def propose(
+    engine: AsyncEngine, job_id: str, arguments: Mapping[str, object]
+) -> dict[str, object]:
+    """Save a skill the agent wrote as a draft: a plugin of that one skill, turned off.
+
+    A draft is never replaced, so what the operator read is what they turn on. A job that runs
+    again after its worker died gets the same answer for the same skill.
+    """
+    skill = read_written(arguments)
+    saved = {
+        "skill": skill.name,
+        "enabled": False,
+        "next": f"The operator reads it with `personal-agent plugin show {skill.name}` and turns "
+        f"it on with `personal-agent plugin enable {skill.name}`. Until then no job can use it.",
+    }
+    async with engine.connect() as connection:
+        drafts = plugins.c.written_by_job.is_not(None) & ~plugins.c.enabled
+        waiting = await connection.scalar(select(func.count()).select_from(plugins).where(drafts))
+        writer = await connection.scalar(
+            select(plugins.c.written_by_job).where(plugins.c.name == skill.name)
+        )
+    if writer == job_id:
+        own = Skill(skill.name, skill.name, skill.description)
+        if await SkillLibrary(engine).files(own) == skill.files:
+            return saved
+    if (waiting or 0) >= MAX_DRAFTS:
+        raise PluginError(f"{waiting} drafts already wait for the operator; propose no more")
+    plugin = PluginFolder(skill.name, None, None, (skill,), ())
+    try:
+        await add(engine, plugin, written_by_job=job_id)
+    except PluginError:
+        raise PluginError(
+            f"{skill.name!r} is taken, and a saved skill is never replaced; if yours is "
+            "different, use another name"
+        ) from None
+    return saved
+
+
+async def show(engine: AsyncEngine, name: str) -> list[tuple[str, bytes]]:
+    """Every file of a plugin, so the operator can read a skill before turning it on."""
+    query = (
+        select(skill_files.c.skill, skill_files.c.path, skill_files.c.content)
+        .where(skill_files.c.plugin == name)
+        # SKILL.md first, then the files it refers to.
+        .order_by(skill_files.c.skill, skill_files.c.path != SKILL_FILE, skill_files.c.path)
+    )
+    async with engine.connect() as connection:
+        rows = (await connection.execute(query)).all()
+    if not rows:
+        raise PluginError(f"Unknown plugin {name!r}")
+    return [(f"{skill}/{path}", content) for skill, path, content in rows]
 
 
 async def listing(engine: AsyncEngine) -> list[dict[str, Any]]:
