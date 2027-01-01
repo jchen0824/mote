@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from . import connectors, control
+from . import connectors, control, plugins
 from .config import Settings
 from .runtime import SandboxRunner, check_connector, login, revoke, sign_in_state
 from .schema import migrate
@@ -96,6 +96,19 @@ def parser() -> argparse.ArgumentParser:
         ("logout", "Delete a connector's saved credentials and keep the connector"),
     ):
         connector.add_parser(action, help=purpose).add_argument("name")
+    plugin = commands.add_parser(
+        "plugin", help="Manage plugins: folders of skills the agent can use"
+    ).add_subparsers(dest="action", required=True)
+    plugin.add_parser(
+        "add", help="Save a plugin or skill folder; it stays off until enabled"
+    ).add_argument("folder", type=Path)
+    plugin.add_parser("list", help="Show every plugin and its skills")
+    for action, purpose in (
+        ("enable", "Offer a plugin's skills from the next job on"),
+        ("disable", "Stop offering a plugin's skills from the next job on"),
+        ("remove", "Delete a plugin and its skills"),
+    ):
+        plugin.add_parser(action, help=purpose).add_argument("name")
     pause = commands.add_parser("pause-goal", help="Disable actions and future wakes for a goal")
     pause.add_argument("goal_id")
     event = commands.add_parser(
@@ -178,6 +191,20 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     return report
 
 
+async def manage_plugin(engine: AsyncEngine, args: Namespace) -> object:
+    """Run one `plugin` command and return what to print."""
+    if args.action == "add":
+        return await plugins.add(engine, plugins.read_plugin(args.folder))
+    if args.action == "list":
+        return await plugins.listing(engine)
+    if args.action == "remove":
+        await plugins.remove(engine, args.name)
+        return {"plugin": args.name, "removed": True}
+    enabled = args.action == "enable"
+    await plugins.set_enabled(engine, args.name, enabled)
+    return {"plugin": args.name, "enabled": enabled}
+
+
 async def ended_sign_ins(engine: AsyncEngine) -> list[str]:
     """Name the enabled connectors that jobs run without until the operator signs in again."""
     ended = []
@@ -244,6 +271,8 @@ async def execute(args: argparse.Namespace) -> None:
             print(json.dumps({"grant_id": grant_id, "tool": args.tool}))
         elif args.command == "connector":
             print(json.dumps(await manage_connector(engine, settings, args), default=str, indent=2))
+        elif args.command == "plugin":
+            print(json.dumps(await manage_plugin(engine, args), default=str, indent=2))
         elif args.command == "pause-goal":
             await control.pause_goal(engine, args.goal_id)
             print("Goal paused")
@@ -280,6 +309,7 @@ async def execute(args: argparse.Namespace) -> None:
                 tools=load_registry(settings.tools_path),
                 on_answer=partial(record_answer, engine),
                 connectors=partial(connectors.load, engine),
+                skills=plugins.SkillLibrary(engine),
             )
             while True:
                 worked = await run_once(engine, runner)

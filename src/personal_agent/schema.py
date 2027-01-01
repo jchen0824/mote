@@ -14,7 +14,7 @@ from alembic.runtime.environment import NameFilterParentNames, NameFilterType
 from sqlalchemy import Connection, MetaData, inspect
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from . import connectors, control, store
+from . import connectors, control, plugins, store
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 #: The schema `create_all` produced before per-tool grants existed.
@@ -23,6 +23,7 @@ TARGET_METADATA: Sequence[MetaData] = (
     store.metadata,
     control.metadata,
     connectors.metadata,
+    plugins.metadata,
 )
 #: Tables this project owns. The SDK writes its own session tables to the same
 #: database, so autogenerate must never propose dropping them.

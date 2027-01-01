@@ -14,7 +14,7 @@ from uuid import uuid4
 import asyncpg
 
 ADVICE = (
-    "The models in store.py/control.py/connectors.py and the revisions in "
+    "The models in store.py/control.py/connectors.py/plugins.py and the revisions in "
     "src/personal_agent/migrations/versions disagree. Add a revision:\n"
     "  uv run alembic revision --autogenerate --rev-id NNNN -m 'describe the change'\n"
     "then review it, and never edit a revision that has shipped."
