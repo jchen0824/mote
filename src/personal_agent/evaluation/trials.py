@@ -85,6 +85,19 @@ def used_wakes(report: Mapping[str, Any]) -> int:
     return len(report.get("wakes", ())) + int(report["status"] == "running")
 
 
+def hit_cap(report: Mapping[str, Any]) -> bool:
+    return bool((report.get("result") or {}).get("error") == "spend_limit")
+
+
+def reached_an_end(report: Mapping[str, Any]) -> bool:
+    """Whether a saved report is a result. A failure is one.
+
+    A trial cut off by the run's shared cap is not: it says how much was left, not how
+    the policy did.
+    """
+    return report["status"] != "running" and not hit_cap(report)
+
+
 def winnable(definition: Scenario, policy: Policy, max_wakes: int, max_actions: int) -> bool:
     """Whether any actor could earn the reward under this policy and these limits.
 

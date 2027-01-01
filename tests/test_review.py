@@ -62,7 +62,7 @@ def test_a_rater_sees_the_brief_held_at_the_meeting_and_the_whole_weeks_facts(ru
 
 def test_a_brief_with_markup_stays_text():
     item = review.Item("brief-001", "Cedar review", ("Risks",), (), "</script><img src=x>")
-    page = review.rating_page([item])
+    page = review.rating_page([item], "review-1")
     assert "<img" not in page
     data = page.split('id="data">')[1].split("</script>")[0]
     assert json.loads(data)["items"] == [json.loads(json.dumps(asdict(item)))]
@@ -74,15 +74,43 @@ def test_a_changed_week_is_refused(runs):
         review.blind([report], random.Random(0))
 
 
+def test_an_attempt_that_was_cut_off_is_not_reviewed(runs, tmp_path):
+    """The trial runner keeps one beside the trial that replaced it."""
+    finished = next(r for r in reports(runs) if r["policy"] == "event-driven")
+    capped = {**finished, "result": {**finished["result"], "error": "spend_limit"}}
+    for name, report in {
+        "seed-0000": finished,
+        "seed-0000-interrupted-1": capped,
+        "seed-0000-interrupted-2": {**finished, "status": "running"},
+    }.items():
+        (tmp_path / "run" / name).mkdir(parents=True)
+        (tmp_path / "run" / name / "report.json").write_text(json.dumps(report))
+    review.make_review([tmp_path / "run"], "project-notes", tmp_path / "review")
+    key = json.loads((tmp_path / "review" / "key.json").read_text())
+    assert len(key["items"]) == 1 and not key["without_brief"]
+
+
+def test_ratings_from_another_page_are_refused(runs):
+    """Two pages of the same reports have the same labels in a different order."""
+    items, key = review.blind(reports(runs), random.Random(0))
+    _, other = review.blind(reports(runs), random.Random(1))
+    assert set(key["items"]) == set(other["items"])
+    ratings = {"review": key["review"], "ratings": {item.label: GOOD for item in items}}
+    assert review.summarize(ratings, key)
+    with pytest.raises(ValueError, match="another review"):
+        review.summarize(ratings, other)
+
+
 def test_scoring_counts_a_trial_without_a_brief_as_not_useful():
     key = {
+        "review": "review-1",
         "rubric": review.RUBRIC_VERSION,
         "items": {"brief-001": {"arm": "a"}, "brief-002": {"arm": "b"}, "brief-003": {"arm": "b"}},
         "without_brief": [{"arm": "a"}, {"arm": "c"}],
     }
     poor = {"useful": 2, "wrong": 1, "missing": 1}
     given = {"brief-001": GOOD, "brief-002": GOOD, "brief-003": poor}
-    summary = review.summarize({"rubric": review.RUBRIC_VERSION, "ratings": given}, key)
+    summary = review.summarize({"review": "review-1", "ratings": given}, key)
     a, b, c = summary["arms"].values()
     assert (a["useful"], a["trials"], a["mean_rating"]) == (1, 2, 4)
     assert (b["useful"], b["trials"], b["mean_rating"], b["wrong"], b["missing"]) == (1, 2, 3, 1, 1)
@@ -101,9 +129,10 @@ def test_scoring_counts_a_trial_without_a_brief_as_not_useful():
 )
 def test_the_key_stays_closed_until_every_brief_is_rated(ratings, problem):
     key = {
+        "review": "review-1",
         "rubric": review.RUBRIC_VERSION,
         "items": {"brief-001": {"arm": "a"}},
         "without_brief": [],
     }
     with pytest.raises(ValueError, match=problem):
-        review.summarize({"rubric": review.RUBRIC_VERSION, "ratings": ratings}, key)
+        review.summarize({"review": "review-1", "ratings": ratings}, key)

@@ -13,9 +13,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .grading import expected_at
-from .trials import wilson
+from .trials import reached_an_end, wilson
 from .world import Scenario, clock, scenario
 
 RUBRIC_VERSION = "brief-usefulness-v1"
@@ -117,12 +118,19 @@ def blind(
             )
         )
         key[label] = {"arm": arm_of(report), "seed": report["seed"]}
-    return items, {"rubric": RUBRIC_VERSION, "items": key, "without_brief": absent}
+    # Every page has the same labels, so its ratings must name the page they belong to.
+    return items, {
+        "review": str(uuid4()),
+        "rubric": RUBRIC_VERSION,
+        "items": key,
+        "without_brief": absent,
+    }
 
 
-def rating_page(items: Sequence[Item]) -> str:
+def rating_page(items: Sequence[Item], review: str) -> str:
     data = json.dumps(
         {
+            "review": review,
             "rubric": RUBRIC_VERSION,
             "questions": QUESTIONS,
             "items": [asdict(item) for item in items],
@@ -133,8 +141,8 @@ def rating_page(items: Sequence[Item]) -> str:
 
 
 def summarize(ratings: Mapping[str, Any], key: Mapping[str, Any]) -> dict[str, Any]:
-    if ratings.get("rubric") != key["rubric"]:
-        raise ValueError("The ratings and the key come from different rubrics")
+    if ratings.get("review") != key["review"]:
+        raise ValueError("These ratings belong to another review; use the key made with their page")
     answers: Mapping[str, Mapping[str, Any]] = ratings["ratings"]
     if unknown := set(answers) - set(key["items"]):
         raise ValueError(f"The key does not know {', '.join(sorted(unknown))}")
@@ -196,13 +204,13 @@ def parser() -> argparse.ArgumentParser:
 def make_review(runs: Sequence[Path], name: str, output: Path) -> str:
     paths = sorted({path.resolve() for run in runs for path in run.rglob("report.json")})
     reports = [json.loads(path.read_text()) for path in paths]
-    # A killed trial has no ledger, and it will be run again; it says nothing about the arm.
-    reports = [r for r in reports if r.get("scenario") == name and "ledger" in r]
+    # The runner keeps an attempt that was cut off beside the one that replaced it.
+    reports = [r for r in reports if r.get("scenario") == name and reached_an_end(r)]
     items, key = blind(reports, random.SystemRandom())
     if not items:
         raise ValueError(f"No saved brief for {name} in these directories")
     output.mkdir(parents=True, mode=0o700)
-    (output / "rate.html").write_text(rating_page(items))
+    (output / "rate.html").write_text(rating_page(items, key["review"]))
     (output / "key.json").write_text(json.dumps(key, indent=2) + "\n")
     return (
         f"{len(items)} briefs to rate: {output / 'rate.html'}\n"
@@ -257,12 +265,9 @@ each brief against them. Some briefs may look alike; rate each one on its own.</
 </section>
 <script type="application/json" id="data">__DATA__</script>
 <script>
-const { rubric, questions, items } = JSON.parse(document.getElementById("data").textContent);
 const byId = (id) => document.getElementById(id);
-// Keyed by the page's content, so another review never picks up these answers.
-let hash = 0;
-for (const c of byId("data").textContent) hash = (hash * 31 + c.codePointAt(0)) | 0;
-const store = "ratings" + hash;
+const { review, rubric, questions, items } = JSON.parse(byId("data").textContent);
+const store = "ratings-" + review;
 let ratings = {}, at = 0;
 try { ratings = JSON.parse(localStorage.getItem(store)) || {}; } catch {}
 const complete = (item) => questions.every((q) => q.id in (ratings[item.label] || {}));
@@ -277,7 +282,7 @@ function status() {
   byId("back").disabled = at === 0;
   byId("next").disabled = at === items.length - 1 || !complete(items[at]);
   byId("done").hidden = count < items.length;
-  byId("text").value = JSON.stringify({ rubric, ratings });
+  byId("text").value = JSON.stringify({ review, rubric, ratings });
 }
 function show() {
   const item = items[at], main = byId("item");

@@ -26,10 +26,12 @@ uv run personal-agent-review score ratings.json eval-results/review-1/key.json
    [spending rules](repeated-trials.md#limits-on-paid-runs).
 2. `make` writes `rate.html`, a page that works offline, and `key.json`. Leave the key closed.
 3. Rate every brief on the page. Answers stay in the browser until you save `ratings.json`.
-4. `score` refuses until every brief is rated, then prints one row per arm.
+4. `score` refuses until every brief is rated, then prints one row per arm. It also refuses
+   ratings from any other page, because every page uses the same labels.
 
 `make` accepts several run directories, so a run with `--memory reset` can go on the same page.
-It refuses a report whose week has changed since the run.
+It refuses a report whose week has changed since the run, and leaves out attempts that were
+killed or cut off by the spending cap.
 
 ## Rubric `brief-usefulness-v1`
 
