@@ -339,7 +339,8 @@ EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
   --max-turns 20 --timeout 300 --max-cost-usd 1
 ```
 
-`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids. How it works:
+`--task ID ...` runs chosen tasks and `--list-tasks` prints the ids.
+`--exclude REPORT ...` keeps `--sample` from drawing tasks of earlier reports, so a change is not tested on the tasks that inspired it. How it works:
 
 - Both arms get the same prompt, a shortened form of the benchmark's own multi-round prompt,
   and one tool, `run_python`. It runs in a container with no network that holds only the
@@ -387,6 +388,116 @@ arms), incomplete or shifted output (41-47, both), and a wrong rule (118-50, 554
 The other eight are open to argument. In 43436, 45707, 80-42 and 118-50 the expected answer
 conflicts with one fair reading of the request, and in 55427 Mote left cells blank where the
 answer has `#N/A`. The scores above are the benchmark's own and are not adjusted for this.
+
+### Does telling Mote to check its result help? December 31, 2026
+
+In the pilot, some wrong workbooks showed errors that an agent would see by opening its own
+output. This run compared Mote without and with an instruction to reopen its result, compare it
+with the request and fix it. It used `gpt-6-luna` over the
+Responses API, at most 20 turns and 300 seconds, one attempt per arm, code at `c4291a5` and a $3
+cap for the whole test. The tasks were the 326 that the scorer can score here and the pilot had
+not used, in a seed-0 shuffled order.
+
+| | Without the check | With the check |
+| --- | --- | --- |
+| Tasks solved | 278 of 326 (85.3%) | 280 of 326 (85.9%) |
+| Median seconds per task | 14.1 | 15.4 |
+| Estimated model cost | $0.516 | $0.567 |
+| Runs that used LibreOffice | 22% | 51% |
+
+Both arms solved 265 tasks and both failed 33. Only the checked arm solved 15 and only the other
+solved 13. The difference is 0.6 points (95% paired interval -2.6 to +3.9), so no gain is shown,
+at about 10% more cost. The instruction did change what Mote does, but not how often it is right.
+No attempt errored or hit a limit. Ordinary jobs therefore do not get the instruction.
+
+The registry-tools scenario, seeds 0 to 4, earned its reward in 4 of 5 runs without the
+instruction (commit `a625d08`) and 5 of 5 with it. The one miss added a title line to the brief it
+sent, and five runs are too few to compare.
+
+The arm without the check always ran first, and four batches ran at once, so the times include
+some contention. `c4291a5` had the instruction on by default and called the arms `mote-unchecked`
+and `mote`. The result holds for this model and these tasks only.
+
+The saved transcripts suggest why. Mote already read its result back in about 47% of runs without
+the instruction. Only 3 of the 46 failures with it had an error value in the answer cells; in most
+of the rest Mote seems to have misread the request and then confirmed its own reading. In every
+run that wrote macro code into the workbook instead of making the change (10 without the
+instruction, 8 with it), the task failed. This is our reading, not a graded result.
+
+The tested instruction also had a sentence about workbooks: "For a workbook, recalculate it and
+read the cells back, looking for errors and missing rows." A second wording fitted any task: make
+the change instead of only describing it, compare the result with the request rather than with the
+plan, and say which meaning was chosen. It was measured on
+[other kinds of work](#does-the-general-self-check-help-december-31-2026) and showed no gain either,
+so the instruction was not kept. Both wordings and the code that compared them are in
+[pull request 62](https://github.com/jchen0824/mote/pull/62), at `a53f3b4`.
+
+## Harbor benchmarks on this machine
+
+[Harbor](https://harborframework.com) is a common format for agent benchmarks: an instruction, a
+container image and a test script. HUD runs it too. `--harbor DIR ...` runs such benchmarks locally
+with the same arms, worker and report as above, so a change can be measured on more than one kind
+of work. The [public collection](https://github.com/laude-institute/harbor-datasets) holds about
+100 benchmarks. It is downloaded, not part of this repository; check each benchmark's own license.
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse \
+  https://github.com/laude-institute/harbor-datasets.git eval-results/harbor
+git -C eval-results/harbor sparse-checkout set datasets/bfcl_parity datasets/medagentbench
+# Paid: HUD's agent and Mote on 20 tasks of each benchmark.
+EVAL_DATABASE_URL=... uv run --extra eval personal-agent-sheetbench \
+  --harbor eval-results/harbor/datasets/bfcl_parity eval-results/harbor/datasets/medagentbench \
+  --sample 20 --seed 0 --model gpt-6-luna --api responses \
+  --base-url https://api.openai.com/v1 --api-key-env OPENAI_API_KEY \
+  --max-turns 20 --timeout 300 --max-cost-usd 1
+```
+
+- The agent gets one tool, `run_command`, in the task's container. The container has no network,
+  no host folder and no extra privileges.
+- The tests enter the container after the agent has finished, and the solution never does. They
+  run in the agent's own container, as Harbor does by default, so a process that the agent leaves
+  running could disturb them.
+- A task's own tests give its score. A test script that writes no reward is reported as no score.
+- `--sample N` takes N tasks of each benchmark. It first checks that a task's tests reject
+  untouched work and accept the reference solution here. Tasks that need the internet, a judge
+  model or a key fail that check and are listed as passed over.
+- Images are pulled or built on first use. A task with a compose file, extra services or MCP
+  servers is not supported.
+- The report holds a hash of each benchmark's files, and each attempt's folder keeps what the
+  tests printed. That output can contain the expected answer, so keep it on the host.
+
+### Does the general self-check help? December 31, 2026
+
+The general wording was compared with no check on four benchmarks, one attempt per
+arm, at most 20 turns and 300 seconds, code at `2c7cbc3`, datasets at `37db108`. `gpt-6-luna` had 80
+tasks of each benchmark, and `gpt-6.1-terra` the first 15 of the same tasks.
+
+| Model | Benchmark | Pairs | Solved without | Solved with | Only with | Only without |
+| --- | --- | --- | --- | --- | --- | --- |
+| gpt-6-luna | medagentbench (patient records) | 79 | 41 | 34 | 0 | 7 |
+| gpt-6-luna | dabstep (payments data) | 80 | 41 | 41 | 8 | 8 |
+| gpt-6-luna | bfcl_parity (choosing an action) | 80 | 67 | 65 | 0 | 2 |
+| gpt-6-luna | bigcodebench_hard_instruct (coding) | 80 | 35 | 33 | 3 | 5 |
+| gpt-6-luna | all four | 319 | 184 | 173 | 11 | 22 |
+| gpt-6.1-terra | medagentbench | 15 | 6 | 6 | 0 | 0 |
+| gpt-6.1-terra | dabstep | 15 | 8 | 7 | 0 | 1 |
+| gpt-6.1-terra | bfcl_parity | 15 | 13 | 13 | 0 | 0 |
+| gpt-6.1-terra | bigcodebench_hard_instruct | 15 | 8 | 5 | 0 | 3 |
+| gpt-6.1-terra | all four | 60 | 35 | 31 | 0 | 4 |
+
+**The check gained nothing on any of the four with either model.** The pooled differences point the
+other way: -3.4 points for `gpt-6-luna` (95% paired interval -6.9 to +0.1, exact McNemar p = 0.08) and
+-6.7 for `gpt-6.1-terra` (p = 0.125). That does not prove harm. The seven patient-record losses come
+from two of the ten question templates, whose tasks are near copies, so they are weaker evidence
+than seven separate tasks. In three of them the answer had the right number written as text.
+
+The check barely changed the number of model calls (+0.5% and +1.4%), so on these tasks the
+instruction added little checking. The estimated cost of everything, trial runs included, was $2.98.
+
+One `gpt-6-luna` pair is left out: medagentbench/task9_15, whose server could not start before any
+model call. dabstep-2557 with the check counts as failed because a model call stalled until the time
+limit; that call reported no usage, so its cost is missing. The arm without the check always ran
+first and several lanes ran at once. One attempt per arm leaves chance differences.
 
 ## First live acceptance — November 16, 2026 (Asia/Singapore)
 
