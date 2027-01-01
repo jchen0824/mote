@@ -172,7 +172,7 @@ class Worker:
         )
 
         async def run(job):
-            self.job_id = job["id"]
+            self.job_id = job.id
             return await runner(job)
 
         async def process():

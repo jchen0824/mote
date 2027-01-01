@@ -52,7 +52,7 @@ def test_concurrent_workers_and_completed_job(database):
         calls = []
 
         async def runner(job):
-            calls.append(job["id"])
+            calls.append(job.id)
             entered.set()
             await release.wait()
             return "Verified draft"
@@ -67,8 +67,8 @@ def test_concurrent_workers_and_completed_job(database):
             assert await run_once(engine, runner) is None
             assert len(calls) == 1
             row = (await list_jobs(engine))[0]
-            assert row["result"] == "Verified draft"
-            assert row["status"] == "completed"
+            assert row.result == "Verified draft"
+            assert row.status == "completed"
         finally:
             release.set()
             await engine.dispose()
@@ -92,7 +92,7 @@ def test_an_early_answer_is_visible_while_the_next_job_waits_for_memory(database
             return "Verified draft"
 
         async def following(job):
-            order.append(job["prompt"])
+            order.append(job.prompt)
             return "Second answer"
 
         try:
@@ -100,9 +100,9 @@ def test_an_early_answer_is_visible_while_the_next_job_waits_for_memory(database
             await enqueue(engine, "Second", datetime.now(UTC), "second")
             first = asyncio.create_task(run_once(engine, slow_memory))
             await asyncio.wait_for(answered.wait(), timeout=5)
-            rows = {row["id"]: row for row in await list_jobs(engine)}
-            assert rows[first_id]["status"] == "completed"
-            assert rows[first_id]["result"] == "Verified draft"
+            rows = {row.id: row for row in await list_jobs(engine)}
+            assert rows[first_id].status == "completed"
+            assert rows[first_id].result == "Verified draft"
             # The second job is due, but the workspace is still in use.
             assert await run_once(engine, following) is None
             memory_done.set()
@@ -133,7 +133,7 @@ def test_a_failure_after_the_answer_keeps_the_job_completed(database):
             with pytest.raises(OSError):
                 await run_once(engine, snapshot_fails)
             row = (await list_jobs(engine))[0]
-            assert (row["status"], row["result"], row["error"]) == (
+            assert (row.status, row.result, row.error) == (
                 "completed",
                 "Verified draft",
                 "OSError",
@@ -168,7 +168,7 @@ def test_an_attempt_that_lost_the_job_cannot_save_its_answer(database):
             with pytest.raises(asyncio.CancelledError):
                 await run_once(engine, interrupted)
             assert await run_once(engine, successor) == "completed"
-            assert (await list_jobs(engine))[0]["result"] == "Current answer"
+            assert (await list_jobs(engine))[0].result == "Current answer"
         finally:
             await engine.dispose()
 
@@ -191,11 +191,11 @@ def test_failed_job_requires_retry(database):
             with pytest.raises(RuntimeError):
                 await run_once(engine, fail)
             row = (await list_jobs(engine))[0]
-            assert row["error"] == "RuntimeError"
+            assert row.error == "RuntimeError"
             assert await run_once(engine, succeed) is None
             await retry(engine, job_id)
             assert await run_once(engine, succeed) == "completed"
-            assert (await list_jobs(engine))[0]["attempts"] == 2
+            assert (await list_jobs(engine))[0].attempts == 2
             with pytest.raises(ValueError):
                 await retry(engine, job_id)
         finally:
@@ -252,14 +252,14 @@ def test_cancelled_worker_releases_lock_to_another_session(database, monkeypatch
                 if not worker.done():
                     worker.cancel()
                     await asyncio.gather(worker, return_exceptions=True)
-            assert (await list_jobs(successor))[0]["status"] == (
+            assert (await list_jobs(successor))[0].status == (
                 "queued" if cancel_at == "lock_commit" else "running"
             )
             assert await run_once(successor, recover)
             row = (await list_jobs(successor))[0]
-            assert row["status"] == "completed"
-            assert row["result"] == "Completed by successor"
-            assert row["attempts"] == (1 if cancel_at == "lock_commit" else 2)
+            assert row.status == "completed"
+            assert row.result == "Completed by successor"
+            assert row.attempts == (1 if cancel_at == "lock_commit" else 2)
         finally:
             await successor.dispose()
             await engine.dispose()
@@ -302,11 +302,11 @@ asyncio.run(run_once(create_async_engine(os.environ['TEST_DATABASE_URL']), crash
             return "Recovered after process exit"
 
         try:
-            assert (await list_jobs(engine))[0]["status"] == "running"
+            assert (await list_jobs(engine))[0].status == "running"
             assert await run_once(engine, runner) == "completed"
             row = (await list_jobs(engine))[0]
-            assert row["status"] == "completed"
-            assert row["attempts"] == 2
+            assert row.status == "completed"
+            assert row.attempts == 2
         finally:
             await engine.dispose()
 
@@ -368,10 +368,10 @@ def test_worker_dying_as_it_commits_leaves_the_job_to_the_next_one(database, mon
                 with pytest.raises(DBAPIError):
                     await run_once(engine, runner)
             [job] = await list_jobs(successor)
-            assert job["status"] == ("queued" if dies_at == "start" else "running")
+            assert job.status == ("queued" if dies_at == "start" else "running")
             assert await run_once(successor, runner) == "completed"
             [job] = await list_jobs(successor)
-            assert job["attempts"] == (1 if dies_at == "start" else 2)
+            assert job.attempts == (1 if dies_at == "start" else 2)
         finally:
             await successor.dispose()
             await engine.dispose()

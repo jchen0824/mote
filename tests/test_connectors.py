@@ -492,7 +492,7 @@ def test_a_paused_call_waits_for_its_connector(database, tmp_path, monkeypatch):
         resumed = await worker("resumed", registry)
         await resumed.finish()
         assert [call.arguments for call in resumed.calls] == [{"text": "hi"}]
-        assert [row["status"] for row in await list_jobs(engine)] == ["completed"]
+        assert [row.status for row in await list_jobs(engine)] == ["completed"]
         assert await connectors.remove(engine, "desk") == 1
 
     in_database(database, scenario)

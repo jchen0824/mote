@@ -53,7 +53,7 @@ async def setup(engine):
 
 
 async def status(engine, job_id):
-    return next(job["status"] for job in await list_jobs(engine) if job["id"] == job_id)
+    return next(job.status for job in await list_jobs(engine) if job.id == job_id)
 
 
 @pytest.mark.integration
@@ -83,7 +83,7 @@ def test_approval_binds_to_job_tool_and_arguments(database):
             async def resume(job):
                 async def call(text, approval_id):
                     return await control.invoke_tool(
-                        engine, job["id"], SAVE_BRIEF, {"text": text}, approval_id=approval_id
+                        engine, job.id, SAVE_BRIEF, {"text": text}, approval_id=approval_id
                     )
 
                 changed = await call(BRIEF + "\nChanged", request["id"])
@@ -188,11 +188,11 @@ def test_a_repeated_call_id_gets_a_new_approval_and_the_denial_stands(database):
 
             async def saves(job):
                 denial = await control.invoke_tool(
-                    engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, approval_id=denied["id"]
+                    engine, job.id, SAVE_BRIEF, {"text": BRIEF}, approval_id=denied["id"]
                 )
                 assert denial["outcome"] == "denied_approval_required"
                 approval = await control.invoke_tool(
-                    engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, approval_id=asked_again["id"]
+                    engine, job.id, SAVE_BRIEF, {"text": BRIEF}, approval_id=asked_again["id"]
                 )
                 assert approval["outcome"] == "accepted"
                 return "saved"
@@ -222,7 +222,7 @@ def test_a_resumed_tool_uses_its_approval_once(database):
 
             async def resume(job):
                 approved = {"call_1": request["id"]}
-                tools = await runtime.build_tools(GUARDED, engine, job["id"], approved=approved)
+                tools = await runtime.build_tools(GUARDED, engine, job.id, approved=approved)
                 save_brief = next(tool for tool in tools if tool.name == "save_brief")
                 raw = json.dumps({"text": BRIEF})
                 context = ToolContext(
@@ -322,7 +322,7 @@ def test_identical_calls_are_approved_and_denied_one_by_one(database):
             async def resume(job):
                 async def call(approval_id):
                     reply = await control.invoke_tool(
-                        engine, job["id"], SAVE_BRIEF, {"text": BRIEF}, approval_id=approval_id
+                        engine, job.id, SAVE_BRIEF, {"text": BRIEF}, approval_id=approval_id
                     )
                     return reply["outcome"]
 
@@ -383,7 +383,7 @@ def test_paused_sandbox_run_resumes_after_worker_restart(database, tmp_path, mon
             await control.decide_approval(engine, request["id"], approve)
             assert await run_in_fresh_worker() == "completed"
             [job] = await list_jobs(engine)
-            assert job["result"] == ("Brief saved." if approve else "Left it unsaved.")
+            assert job.result == ("Brief saved." if approve else "Left it unsaved.")
             state = await control.inspect_state(engine)
             outcomes = [a["outcome"] for a in state["agent_action_attempts"]]
             if approve:
@@ -392,7 +392,7 @@ def test_paused_sandbox_run_resumes_after_worker_restart(database, tmp_path, mon
             else:
                 assert state["agent_effects"] == []
                 assert outcomes == ["denied_by_operator"]
-            assert job["id"] == job_id and not scripts
+            assert job.id == job_id and not scripts
         finally:
             await engine.dispose()
 
@@ -466,7 +466,7 @@ def test_a_host_cli_tool_waits_for_the_operator_before_it_runs(
             await control.decide_approval(engine, request["id"], approve)
             assert await run_in_fresh_worker() == "completed"
             [job] = await list_jobs(engine)
-            assert job["result"] == ("Stamped." if approve else "Left it unstamped.")
+            assert job.result == ("Stamped." if approve else "Left it unstamped.")
             state = await control.inspect_state(engine)
             stamps = [a for a in state["agent_action_attempts"] if a["tool"] == "stamp"]
             if approve:

@@ -151,7 +151,7 @@ def test_mcp_proxy_tools_are_granted_audited_and_deduplicated(
             async with runtime.mcp_tools(registry) as remote:
 
                 async def tools_for(job):
-                    built = await runtime.build_tools(registry, engine, job["id"], remote)
+                    built = await runtime.build_tools(registry, engine, job.id, remote)
                     return {tool.name: tool for tool in built}
 
                 async def first(job):
@@ -282,7 +282,7 @@ def test_tool_images_reach_the_model_as_images_not_text():
 
 @pytest.mark.integration
 def test_the_runner_connects_the_servers_for_one_job_and_closes_them(
-    database, tmp_path, monkeypatch
+    a_job, database, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("MOTE_TEST_TOKEN", TOKEN)
     monkeypatch.setenv("OPENAI_API_KEY", "test-placeholder")
@@ -312,7 +312,7 @@ def test_the_runner_connects_the_servers_for_one_job_and_closes_them(
                 engine,
                 tools=registry,
             )
-            assert await runner({"id": job_id, "prompt": "Check the notes"}) == "Done"
+            assert await runner(a_job(job_id, "Check the notes")) == "Done"
         finally:
             await engine.dispose()
 
@@ -344,7 +344,7 @@ def test_a_proxy_tool_failure_is_audited_and_records_no_effect(database, tmp_pat
                     raise TimeoutError("the server stopped answering")
 
                 result = await control.invoke_tool(
-                    engine, job["id"], spec, {"to": "ops", "text": "ready"}, executor=broken
+                    engine, job.id, spec, {"to": "ops", "text": "ready"}, executor=broken
                 )
                 assert result["outcome"] == "failed_tool_error"
                 assert result["result"]["error"].startswith("TimeoutError")
@@ -376,7 +376,7 @@ def test_malformed_proxy_arguments_are_audited_and_reach_no_server(database, tmp
             await control.grant(engine, "notes__send_note", goal)
 
             async def runner(job):
-                tool = runtime.proxy_tool(engine, job["id"], spec, remote)
+                tool = runtime.proxy_tool(engine, job.id, spec, remote)
                 for raw in ("{not json", "[1, 2]"):
                     context = ToolContext(
                         context=None, tool_name=spec.name, tool_call_id="bad", tool_arguments=raw
@@ -422,14 +422,10 @@ def test_an_error_result_records_no_effect_so_a_retry_calls_again(database, tmp_
 
             async def runner(job):
                 arguments = {"to": "ops", "text": "ready"}
-                first = await control.invoke_tool(
-                    engine, job["id"], spec, arguments, executor=server
-                )
+                first = await control.invoke_tool(engine, job.id, spec, arguments, executor=server)
                 assert first["outcome"] == "failed_tool_error"
                 assert first["result"]["is_error"] is True
-                second = await control.invoke_tool(
-                    engine, job["id"], spec, arguments, executor=server
-                )
+                second = await control.invoke_tool(engine, job.id, spec, arguments, executor=server)
                 assert second["outcome"] == "accepted"
                 return "done"
 
@@ -461,7 +457,7 @@ def test_a_remote_server_that_goes_away_fails_the_call_and_not_the_job(
 
             async def runner(job):
                 async with runtime.mcp_tools(registry) as remote:
-                    built = await runtime.build_tools(registry, engine, job["id"], remote)
+                    built = await runtime.build_tools(registry, engine, job.id, remote)
                     tools = {tool.name: tool for tool in built}
                     read = await call(tools, "notes__read_note", {"note_id": "17"})
                     assert read["content"][0]["text"] == "note 17: materials pending"

@@ -79,7 +79,7 @@ def test_a_plain_task_calls_a_globally_granted_tool_audited_against_its_job(data
             job_id = await enqueue(engine, "Write a note", datetime.now(UTC), "plain")
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 # The built-ins read and write goal state, so a plain task never sees them.
                 assert set(tools) == {"notes", "lookup"}
                 accepted = await call(tools, "notes", {"args": ["--text=hello"]})
@@ -120,12 +120,12 @@ def test_a_plain_task_is_denied_a_tool_granted_only_to_goals(database, tmp_path)
             await enqueue(engine, "Write a note", datetime.now(UTC), "plain")
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 denied = await call(tools, "notes", {"args": ["--text=hello"]})
                 assert denied["outcome"] == "denied_permission"
                 # A built-in reached by hand is refused too: it needs a goal binding.
                 notified = await control.invoke_tool(
-                    engine, job["id"], BUILTIN_SPECS["notify"], {"text": "hello"}
+                    engine, job.id, BUILTIN_SPECS["notify"], {"text": "hello"}
                 )
                 assert notified["outcome"] == "denied_unbound_job"
                 return "done"
@@ -158,7 +158,7 @@ def test_a_retried_plain_task_does_not_repeat_a_call_it_already_made(database, t
             answers = []
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 answers.append(await call(tools, "notes", {"args": ["--text=hello"]}))
                 if len(answers) == 1:
                     raise RuntimeError("the worker lost the model after the call")
@@ -174,7 +174,7 @@ def test_a_retried_plain_task_does_not_repeat_a_call_it_already_made(database, t
             assert second["effect_id"] == first["effect_id"]
             assert second["result"] == first["result"]
             [job] = await list_jobs(engine)
-            assert job["attempts"] == 2
+            assert job.attempts == 2
             assert len((await control.inspect_state(engine))["agent_effects"]) == 1
         finally:
             await engine.dispose()
@@ -206,18 +206,18 @@ def test_plain_tasks_keep_their_effects_apart_and_respect_job_state(database, tm
 
             async def runner(job):
                 answer = await control.invoke_tool(
-                    engine, job["id"], notes, arguments, executor=execute
+                    engine, job.id, notes, arguments, executor=execute
                 )
                 assert answer["outcome"] == "accepted"
                 # An approval rule still applies to a plain task.
                 guarded = await control.invoke_tool(
-                    engine, job["id"], replace(notes, approval="always"), arguments
+                    engine, job.id, replace(notes, approval="always"), arguments
                 )
                 assert guarded["outcome"] == "denied_approval_required"
                 return "done"
 
             assert await run_once(engine, runner) == "completed"
-            [second] = [j["id"] for j in await list_jobs(engine) if j["id"] != first]
+            [second] = [j.id for j in await list_jobs(engine) if j.id != first]
             async with engine.begin() as connection:
                 await connection.execute(
                     jobs.update().where(jobs.c.id == second).values(due_at=datetime.now(UTC))
@@ -311,7 +311,7 @@ def test_a_plain_task_pauses_for_the_operator_like_any_other_job(
             await control.decide_approval(engine, request["id"], approve)
             assert await run_in_fresh_worker() == "completed"
             [job] = await list_jobs(engine)
-            assert job["result"] == ("Noted." if approve else "Left it.")
+            assert job.result == ("Noted." if approve else "Left it.")
             state = await control.inspect_state(engine)
             notes = [a for a in state["agent_action_attempts"] if a["tool"] == "notes"]
             if approve:

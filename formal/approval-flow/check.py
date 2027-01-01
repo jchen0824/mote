@@ -108,7 +108,7 @@ def read_guards() -> dict[str, bool]:
     run_once = _squash(_function(PACKAGE / "worker.py", "run_once"))
     pause = _function(PACKAGE / "worker.py", "_pause")
     return {
-        "GuardDecideChecksPending": 'request["decision"]!="pending"' in decide_approval,
+        "GuardDecideChecksPending": 'request.decision!="pending"' in decide_approval,
         "GuardDecideChecksWaiting": 'status!="waiting_approval"' in decide_approval,
         "GuardDecideLocksJob": ".where(jobs.c.id==job_id).with_for_update()" in decide_approval,
         # Both _decide paths that run a tool, and the plain-task path, each passing
@@ -128,7 +128,7 @@ def read_guards() -> dict[str, bool]:
         "GuardResumeHonorsDecisions": 'ifdecided.approved:approved[call.call_idor""]'
         "=decided.approval_idstart.approve(call)else:start.reject(call"
         in _squash((PACKAGE / "runtime.py").read_text()),
-        "GuardResumeReadsThisPause": 'approvals.c.pause_id==saved["pause_id"]' in paused_run,
+        "GuardResumeReadsThisPause": "approvals.c.pause_id==saved.pause_id" in paused_run,
         "PauseKeysByCallId": _pause_keys_by_call_id(pause),
         "PauseReopensDecided": _pause_reopens_decided(pause),
     }

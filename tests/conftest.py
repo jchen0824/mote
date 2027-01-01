@@ -1,5 +1,6 @@
 import asyncio
 import os
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import job_trace
@@ -9,6 +10,7 @@ from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from personal_agent import schema
+from personal_agent.models import Job
 
 
 def pytest_addoption(parser):
@@ -88,3 +90,20 @@ def database(request, monkeypatch):
             asyncio.run(save_trace())
     finally:
         asyncio.run(database_ddl(f'DROP DATABASE "{name}"'))
+
+
+@pytest.fixture
+def a_job():
+    """Build a job the way a runner gets it from the worker."""
+
+    def build(job_id, prompt):
+        return Job(
+            id=job_id,
+            request_key=job_id,
+            prompt=prompt,
+            due_at=datetime.now(UTC),
+            status="queued",
+            attempts=0,
+        )
+
+    return build

@@ -84,10 +84,10 @@ def test_adapter_uses_fresh_conversations_and_only_current_request():
         definition = memory_scenario()
         for observation in definition.observations:
             await actor.recall(observation)
-        assert len({job["id"] for job in seen}) == 4
-        assert seen[1]["prompt"] == seen[3]["prompt"]
-        assert not any(h in seen[1]["prompt"] for h in definition.initial + definition.revised)
-        assert "seed" not in seen[1]["prompt"] and "expected" not in seen[1]["prompt"]
+        assert len({job.id for job in seen}) == 4
+        assert seen[1].prompt == seen[3].prompt
+        assert not any(h in seen[1].prompt for h in definition.initial + definition.revised)
+        assert "seed" not in seen[1].prompt and "expected" not in seen[1].prompt
 
     asyncio.run(check())
 
@@ -169,10 +169,10 @@ def test_sandbox_cli_wires_workspace_modes_and_fresh_sessions(tmp_path, monkeypa
             assert resumable is False
 
         async def __call__(self, job):
-            sessions.append(job["id"])
+            sessions.append(job.id)
             paths.append(self.path)
             observation = MemoryObservation(
-                **json.loads(job["prompt"].split("\nCurrent request:\n")[1])
+                **json.loads(job.prompt.split("\nCurrent request:\n")[1])
             )
             actor = actors.setdefault(self.path, ReferenceMemoryActor())
             return json.dumps({"headings": await actor.recall(observation)})
@@ -215,7 +215,7 @@ def test_slow_snapshot_inventory_yields_before_next_wake(tmp_path, monkeypatch):
             assert [item["wake"] for item in report["workspace_evidence"]] == list(
                 range(len(calls))
             )
-            calls.append(job["id"])
+            calls.append(job.id)
             return '{"headings": []}'
 
     async def check():
