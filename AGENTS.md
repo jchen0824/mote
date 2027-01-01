@@ -12,9 +12,9 @@ workspace and learned memory. See [research direction](docs/research.md).
 
 Today this is a single-user CLI with scheduled tasks, tested memory persistence,
 standing goals and local calendar-event ingestion, typed tools with a trusted
-executor, allow-listed MCP tools from local and remote servers, which the operator can manage as connectors, and
-host CLI commands run by that same executor, operator approval pauses that resume after a
-worker restart, synthetic episode fixtures, a preference-memory experiment, and a local
+executor, allow-listed MCP tools from local and remote servers, which the operator can
+manage as connectors, host CLI commands run by that same executor, plugins of skills the
+operator adds, operator approval pauses that resume after a worker restart, synthetic episode fixtures, a preference-memory experiment, and a local
 HUD adapter. Hosted HUD execution, a web UI, and multi-user execution are planned. Do not describe this
 prototype as enterprise-ready. Read [evaluation scope](docs/evaluation.md) before
 making claims about benchmark results.
@@ -102,11 +102,11 @@ in a Claude Code cloud session in the Mote environment, which holds the key.
 ## Database migrations
 
 The schema lives in Alembic revisions under `src/personal_agent/migrations/versions`,
-shipped in the package. `store.py`, `control.py` and `connectors.py` describe the tables; the revisions
+shipped in the package. `store.py`, `control.py`, `connectors.py` and `plugins.py` describe the tables; the revisions
 create and change them. Every schema change goes through a revision: nobody edits
 tables by hand, with one-off SQL, or with `create_all`.
 
-1. Change the tables in `store.py`, `control.py` or `connectors.py`.
+1. Change the tables in `store.py`, `control.py`, `connectors.py` or `plugins.py`.
 2. Generate a revision against a database already at head, using the next number:
    `DATABASE_URL=... uv run alembic revision --autogenerate --rev-id 0003 -m 'add x'`.
 3. Read and fix the generated file. Autogenerate misses renames and data moves, so
@@ -199,6 +199,11 @@ from Cursor's public `cursor/plugins` marketplace) through
   sign-in (`auth = "oauth"`) is the MCP SDK's: `connectors.CredentialStore` is its `OAuthStore`
   and replaces a value only if it is still the one last read. Only `connector login` passes the
   SDK a handler, so a worker can refresh a sign-in but never start one.
+- `plugins.py`: skills the operator adds as a plugin folder, with the same import limits as
+  `control.py`. `add` copies the files into PostgreSQL, turned off, and refuses links, so a
+  plugin cannot pull in other files of the host. A job's instructions list the enabled skills,
+  or past `LISTED_CHARS` offer `find_skills` to search them, and `runtime.StoredSkills` copies
+  one into the sandbox when the model calls `load_skill`, replacing any copy the workspace kept. A skill grants nothing and no tool writes these tables.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
   `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.

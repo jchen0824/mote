@@ -6,7 +6,15 @@ import os
 import shlex
 import signal
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,13 +48,26 @@ from agents.sandbox import (
     SandboxAgent,
     SandboxRunConfig,
 )
-from agents.sandbox.capabilities import Filesystem, Memory, Shell
+from agents.sandbox.capabilities import (
+    Capability,
+    Filesystem,
+    LazySkillSource,
+    Memory,
+    Shell,
+    SkillMetadata,
+    Skills,
+)
 from agents.sandbox.config import MemoryGenerateConfig
+from agents.sandbox.entries import Dir, File
+from agents.sandbox.errors import ExecNonZeroError
 from agents.sandbox.sandboxes.docker import (
     DockerSandboxClient,
     DockerSandboxClientOptions,
     DockerSandboxSessionState,
 )
+from agents.sandbox.session.base_sandbox_session import BaseSandboxSession
+from agents.sandbox.types import User
+from agents.sandbox.workspace_paths import SandboxPathGrant
 from agents.tool_context import ToolContext
 from docker import from_env
 from mcp import Client, StdioServerParameters
@@ -71,7 +92,8 @@ from .config import Settings
 from .credentials import CredentialError
 from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
-from .store import paused_run
+from .plugins import Skill, SkillLibrary, fits_in_instructions
+from .store import paused_jobs, paused_run
 from .tools import (
     NO_TOOLS,
     HostCommand,
@@ -95,6 +117,8 @@ MCP_TIMEOUT_S = 60.0
 REAP_TIMEOUT_S = 5.0
 # How much of a CLI's output the host takes at a time while it applies the cap.
 READ_CHUNK = 64 * 1024
+# Where the host puts loaded skills in the workspace. It empties this folder for every new run.
+SKILLS_DIR = ".mote-skills"
 # The model asks for one CLI call as a list of arguments; the host owns the program.
 CLI_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -538,6 +562,88 @@ class MeteredModel(Model):
         await self.inner.close()
 
 
+class StoredSkills(LazySkillSource):
+    """The skills one job may use: named in its instructions unless there are too many, and
+    copied in when it asks for one.
+
+    The workspace outlives the job, so a copy found there may be old, or edited by the agent.
+    Loading always replaces it with the files the operator added.
+    """
+
+    skills: tuple[Skill, ...]
+    read: Callable[[Skill], Awaitable[Mapping[str, bytes]]]
+
+    def list_skill_metadata(
+        self, *, skills_path: str, source_grants: tuple[SandboxPathGrant, ...] = ()
+    ) -> list[SkillMetadata]:
+        return [
+            SkillMetadata(skill.full_name, skill.description, Path(skills_path, skill.folder))
+            for skill in (self.skills if fits_in_instructions(self.skills) else ())
+        ]
+
+    async def load_skill(
+        self,
+        *,
+        skill_name: str,
+        session: BaseSandboxSession,
+        skills_path: str,
+        user: str | User | None = None,
+    ) -> dict[str, str]:
+        skill = next((skill for skill in self.skills if skill.full_name == skill_name), None)
+        files = await self.read(skill) if skill is not None else {}
+        if skill is None or not files:
+            # An error raised here would end the job; the model can go on without the skill.
+            return {"status": "not_found", "skill_name": skill_name}
+        folder = Path(skills_path, skill.folder)
+        await session.rm(folder, recursive=True)
+        copies = Dir(children={path: File(content=content) for path, content in files.items()})
+        await copies.apply(session, folder, Path("/"))
+        return {"status": "loaded", "skill_name": skill_name, "path": folder.as_posix()}
+
+
+def find_skills_tool(library: SkillLibrary) -> FunctionTool:
+    async def find_skills(query: str) -> dict[str, object]:
+        found = await library.search(query)
+        if not found:
+            return {"skills": [], "hint": "No skill matched. Try other words for the task."}
+        return {
+            "skills": [
+                {"name": skill.full_name, "description": skill.description} for skill in found
+            ]
+        }
+
+    return function_tool(
+        find_skills,
+        description_override=(
+            "Search the skills the operator enabled by what they are for. Returns names and "
+            "descriptions; pass a name to load_skill to use that skill."
+        ),
+    )
+
+
+def skill_search_instructions(count: int) -> str:
+    return (
+        f" You have {count} skills: folders of instructions and scripts for particular kinds of "
+        "task. They are too many to list here. Before you start a task, call `find_skills` with "
+        "a few words that describe it. If a result fits, call `load_skill` with its name and "
+        "read the `SKILL.md` in the folder it returns."
+    )
+
+
+async def clear_skills(sandbox: BaseSandboxSession, keep: Collection[str]) -> None:
+    """Remove the skill copies earlier jobs left, except those of the jobs in `keep`."""
+    if not keep:
+        await sandbox.rm(SKILLS_DIR, recursive=True)
+        return
+    root = Path(sandbox.state.manifest.root, SKILLS_DIR).as_posix()
+    kept = [part for job_id in sorted(keep) for part in ("!", "-name", job_id)]
+    script = 'test ! -e "$0" || exec find "$0" -mindepth 1 -maxdepth 1 "$@" -exec rm -rf -- {} +'
+    command = ("sh", "-c", script, root, *kept)
+    result = await sandbox.exec(*command, shell=False)
+    if not result.ok():
+        raise ExecNonZeroError(result, command=command)
+
+
 class SandboxRunner:
     def __init__(
         self,
@@ -552,6 +658,7 @@ class SandboxRunner:
         max_turns: int = 20,
         workspace: bool = True,
         connectors: Callable[[], Awaitable[ToolRegistry]] | None = None,
+        skills: SkillLibrary | None = None,
     ):
         # A named host variable the host cannot read fails the worker at startup, not mid-job.
         for server in tools.servers:
@@ -576,6 +683,8 @@ class SandboxRunner:
         self.workspace = workspace
         # Read again for every job, so the operator changes connectors without a restart.
         self.connectors = connectors
+        # Also read for every job. A skill is files for the workspace, so it needs one.
+        self.skills = skills if workspace else None
 
     async def __call__(self, job: Job) -> str | Paused:
         has_model = self.model is not None or os.getenv("OPENAI_API_KEY")
@@ -634,33 +743,39 @@ class SandboxRunner:
                 task_model = MeteredModel(inner, name, self.meter, "task")
                 extraction_model = MeteredModel(inner, name, self.meter, "memory_extraction")
                 consolidation_model = MeteredModel(inner, name, self.meter, "memory_consolidation")
+            capabilities: list[Capability] = []
+            if self.workspace:
+                memory = MemoryGenerateConfig(
+                    phase_one_model=extraction_model,
+                    phase_two_model=consolidation_model,
+                    phase_two_max_turns=20,
+                )
+                capabilities = [Memory(generate=memory), Filesystem(), Shell()]
+            skill_tools: list[FunctionTool] = []
+            skill_instructions = ""
+            if self.skills is not None and (skills := await self.skills.index()):
+                if not fits_in_instructions(skills):
+                    skill_tools = [find_skills_tool(self.skills)]
+                    skill_instructions = skill_search_instructions(len(skills))
+                source = StoredSkills(skills=skills, read=self.skills.files)
+                capabilities.append(
+                    Skills(lazy_from=source, skills_path=f"{SKILLS_DIR}/{job['id']}")
+                )
             agent = SandboxAgent(
                 name="Personal assistant",
                 model=task_model,
                 output_type=self.output_type,
-                tools=await build_tools(
-                    registry, self.engine, job["id"], remote, approved=approved
-                ),
+                tools=await build_tools(registry, self.engine, job["id"], remote, approved=approved)
+                + skill_tools,
                 instructions=(
                     "Complete the assigned task and report a concise, verifiable result. "
                     "Use persistent memory for user preferences and lessons. "
                     "Prepare drafts and artifacts inside the workspace. "
                     "For requests requiring unavailable tools, explain what is pending. "
                     "When retrying interrupted work, inspect existing artifacts first."
+                    + skill_instructions
                 ),
-                capabilities=[
-                    Memory(
-                        generate=MemoryGenerateConfig(
-                            phase_one_model=extraction_model,
-                            phase_two_model=consolidation_model,
-                            phase_two_max_turns=20,
-                        )
-                    ),
-                    Filesystem(),
-                    Shell(),
-                ]
-                if self.workspace
-                else [],
+                capabilities=capabilities,
             )
             conversation = SQLAlchemySession(
                 # The SDK also uses this ID as the memory rollout filename.
@@ -691,6 +806,11 @@ class SandboxRunner:
                         start.reject(call, rejection_message="The operator denied this call.")
             try:
                 async with sandbox:
+                    if self.skills is not None and paused is None:
+                        # Drop what earlier jobs loaded, so a disabled skill is gone. A paused
+                        # job keeps its copies, because it may be halfway through one.
+                        waiting = await paused_jobs(self.engine) if self.resumable else ()
+                        await clear_skills(sandbox, waiting)
                     result = await Runner.run(
                         agent,
                         start,

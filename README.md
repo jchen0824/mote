@@ -234,6 +234,52 @@ signed in with.
 deletes the sign-in without telling the provider, so run `logout` first. A provider that wants
 each app registered by hand is not supported yet; `login` says so.
 
+## Skills and plugins
+
+A skill is a folder of instructions, and any files they need, that the agent opens when a
+task calls for it. It has a `SKILL.md` in the open
+[Agent Skills format](https://agentskills.io/specification). A plugin is a folder of skills
+in the layout Claude Code uses, so a plugin written for it can often be added as it is:
+
+```text
+travel/
+├── .claude-plugin/plugin.json   # optional: name, version, description
+└── skills/
+    └── plan-trip/
+        ├── SKILL.md             # starts with its name and description
+        └── scripts/cost.py      # optional files
+```
+
+```sh
+uv run personal-agent plugin add ./travel     # copies its skills, but leaves them off
+uv run personal-agent plugin enable travel
+uv run personal-agent plugin list
+uv run personal-agent plugin disable travel
+uv run personal-agent plugin remove travel
+```
+
+`add` also takes the folder of a single skill. A change applies from the next job, with no
+worker restart. Each job is told the name and description of every enabled skill, such as
+`travel:plan-trip`, and copies a skill into its sandbox only when it decides to use it.
+Once those descriptions pass 8,000 characters together, a job is told only how many skills there
+are, and finds one with a `find_skills` search over names and descriptions. So enabling more
+skills does not keep adding tokens to every job. The search uses English word forms, so a
+description in another language matches only on the same words.
+
+`add` saves a copy in PostgreSQL, so editing the folder later changes nothing: remove the
+plugin and add it again. It prints each skill's files, the frontmatter fields Mote ignores, and
+under `not_loaded` everything else in the plugin. Mote loads only skills: MCP servers, hooks,
+commands and sub-agents are not loaded. Add an MCP server as a [connector](#connectors).
+A skill that relies on one of those, or on files outside its own folder, will not fully work.
+A plugin with a link in it, a skill over 500 files or 5 MiB, or a description over 1024
+characters is refused.
+
+A skill grants nothing. Its scripts run in the sandbox, which has no network, and a tool it
+mentions needs the same grant and approval as before; `allowed-tools` is ignored. It is still
+text the agent follows, so read a plugin from someone else before you enable it. Disabling or
+removing one takes it out of the next job, but not out of what the agent already learned from
+it: SDK memory may keep notes from a job that used it.
+
 ## Host CLI tools
 
 The sandbox has no network, so a CLI that needs the network or a credential cannot
