@@ -18,7 +18,13 @@ from .config import Settings
 from .runtime import SandboxRunner, check_connector, login, revoke, sign_in_state
 from .schema import migrate
 from .store import enqueue, list_jobs, record_answer, retry
-from .tools import ToolConfigError, load_registry, merge_registries, read_connector
+from .tools import (
+    PROPOSE_SKILL,
+    ToolConfigError,
+    load_registry,
+    merge_registries,
+    read_connector,
+)
 from .worker import run_once
 
 
@@ -104,6 +110,7 @@ def parser() -> argparse.ArgumentParser:
     ).add_argument("folder", type=Path)
     plugin.add_parser("list", help="Show every plugin and its skills")
     for action, purpose in (
+        ("show", "Print a plugin's files, to read a skill before enabling it"),
         ("enable", "Offer a plugin's skills from the next job on"),
         ("disable", "Stop offering a plugin's skills from the next job on"),
         ("remove", "Delete a plugin and its skills"),
@@ -191,6 +198,21 @@ async def manage_connector(engine: AsyncEngine, settings: Settings, args: Namesp
     return report
 
 
+def spelled_out(text: str, keep: str = "") -> str:
+    """Text for a terminal, with every character that would not show, or would redraw it, named."""
+    return "".join(
+        char if char.isprintable() or char in keep else ascii(char)[1:-1] for char in text
+    )
+
+
+def readable(content: bytes) -> str:
+    try:
+        text = content.decode()
+    except UnicodeDecodeError:
+        return f"({len(content)} bytes, not text)"
+    return spelled_out(text, keep="\n\t")
+
+
 async def manage_plugin(engine: AsyncEngine, args: Namespace) -> object:
     """Run one `plugin` command and return what to print."""
     if args.action == "add":
@@ -260,7 +282,7 @@ async def execute(args: argparse.Namespace) -> None:
             everything = merge_registries(
                 [load_registry(settings.tools_path), await connectors.load(engine, enabled=None)]
             )
-            registered = {spec.name for spec in everything.specs}
+            registered = {spec.name for spec in everything.specs} | {PROPOSE_SKILL.name}
             if args.tool not in registered:
                 raise ValueError(
                     f"Unknown tool {args.tool!r}; registered tools: {sorted(registered)}"
@@ -271,6 +293,9 @@ async def execute(args: argparse.Namespace) -> None:
             print(json.dumps({"grant_id": grant_id, "tool": args.tool}))
         elif args.command == "connector":
             print(json.dumps(await manage_connector(engine, settings, args), default=str, indent=2))
+        elif args.command == "plugin" and args.action == "show":
+            for path, content in await plugins.show(engine, args.name):
+                print(f"===== {spelled_out(path)} =====\n{readable(content)}")
         elif args.command == "plugin":
             print(json.dumps(await manage_plugin(engine, args), default=str, indent=2))
         elif args.command == "pause-goal":
