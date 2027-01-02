@@ -249,7 +249,7 @@ def live(monkeypatch):
 
         async def __call__(self, job):
             self.meter.authorize("task")
-            jobs.append((self.data_dir, job["id"]))
+            jobs.append((self.data_dir, job.id))
             self.meter.record("task", Tokens(input=FakeRunner.tokens_per_wake, output=0))
             with suppress(SpendingCapReached):  # The SDK logs a refused memory call too.
                 self.meter.authorize("memory_extraction")

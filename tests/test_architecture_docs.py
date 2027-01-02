@@ -87,7 +87,7 @@ def test_stale_write_diagram(request, database):
             trace.append(f"    Note over Control,Worker: Job {label} {result['decision']}")
 
         async def runner(job):
-            job_id = job["id"]
+            job_id = job.id
             label = jobs[job_id]
             current = await control.read_goal(engine, job_id)
             revision = current["job_revision"]
@@ -176,7 +176,7 @@ def test_tokyo_flight_approval(request, database, cancelled):
             trace.append(f"    Note over Control,Agent: Tokyo flight proposal {trip['decision']}")
 
             async def runner(job):
-                job_id = job["id"]
+                job_id = job.id
                 assert job_id == trip["job_id"]
                 saved = await control.invoke_tool(
                     engine, job_id, tools.BUILTIN_SPECS["save_brief"], {"text": itinerary}, now=now

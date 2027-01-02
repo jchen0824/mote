@@ -1,5 +1,5 @@
 from collections.abc import Awaitable, Callable
-from typing import Literal, cast
+from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy import Connection, case, delete, func, select, text, update
@@ -54,10 +54,10 @@ async def run_once(
         if row is None:
             await connection.commit()
             return None
-        job = cast(Job, dict(row))
+        job = Job.from_row(row)
         await connection.execute(
             update(jobs)
-            .where(jobs.c.id == job["id"])
+            .where(jobs.c.id == job.id)
             .values(status="running", attempts=jobs.c.attempts + 1, error=None)
         )
         await connection.commit()
@@ -68,7 +68,7 @@ async def run_once(
             # snapshot failed, and running it again would repeat its effects.
             await connection.execute(
                 update(jobs)
-                .where(jobs.c.id == job["id"])
+                .where(jobs.c.id == job.id)
                 .values(
                     status=case((jobs.c.status == "completed", "completed"), else_="failed"),
                     error=type(error).__name__,
@@ -77,13 +77,13 @@ async def run_once(
             await connection.commit()
             raise
         if isinstance(result, Paused):
-            await _pause(connection, job["id"], result)
+            await _pause(connection, job.id, result)
             await connection.commit()
             return "waiting_approval"
-        await connection.execute(delete(paused_runs).where(paused_runs.c.job_id == job["id"]))
+        await connection.execute(delete(paused_runs).where(paused_runs.c.job_id == job.id))
         await connection.execute(
             update(jobs)
-            .where(jobs.c.id == job["id"])
+            .where(jobs.c.id == job.id)
             .values(status="completed", result=storable_text(result))
         )
         await connection.commit()

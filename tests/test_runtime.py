@@ -15,7 +15,9 @@ from personal_agent.evaluation.sandbox_actor import ActionEnvelope
 
 
 @pytest.mark.parametrize("structured", [False, True])
-def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypatch, structured):
+def test_runner_uses_file_safe_memory_id_and_configured_model(
+    a_job, tmp_path, monkeypatch, structured
+):
     # Exercise our runtime wiring against the pinned SDK's grouping/validation rules.
     sandbox = MagicMock()
     sandbox.__aenter__ = AsyncMock(return_value=sandbox)
@@ -56,7 +58,7 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
                 # The evaluation CLIs run on a database without the queue tables.
                 resumable=not structured,
             )
-            result = await runner({"id": "test-job", "prompt": "Remember a preference"})
+            result = await runner(a_job("test-job", "Remember a preference"))
             assert (json.loads(result) if structured else result) == (
                 {"actions": []} if structured else "Done"
             )
@@ -69,7 +71,9 @@ def test_runner_uses_file_safe_memory_id_and_configured_model(tmp_path, monkeypa
     assert paused_run.await_count == (0 if structured else 1)
 
 
-def test_an_evaluation_can_bring_a_model_a_turn_limit_and_no_workspace_tools(tmp_path, monkeypatch):
+def test_an_evaluation_can_bring_a_model_a_turn_limit_and_no_workspace_tools(
+    a_job, tmp_path, monkeypatch
+):
     sandbox = MagicMock()
     sandbox.__aenter__ = AsyncMock(return_value=sandbox)
     sandbox.__aexit__ = AsyncMock(return_value=False)
@@ -99,7 +103,7 @@ def test_an_evaluation_can_bring_a_model_a_turn_limit_and_no_workspace_tools(tmp
                 max_turns=200,
                 workspace=False,
             )
-            assert await runner({"id": "test-job", "prompt": "Sum the column"}) == "Done"
+            assert await runner(a_job("test-job", "Sum the column")) == "Done"
         finally:
             await engine.dispose()
 

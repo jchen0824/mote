@@ -150,7 +150,11 @@ from Cursor's public `cursor/plugins` marketplace) through
 
 ## Architecture and enforced rules
 
-- `models.py`: shared typed job contract.
+- `models.py`: the shared job contract, and one frozen dataclass per table that Mote reads
+  (`Job`, `Approval`, `Goal`, ...). Build one from a query with `from_row` and read its
+  attributes, never `row["column"]`, so mypy checks each name and type. A row is a
+  snapshot: change a value with a new statement. `tests/test_rows.py` fails when a class
+  and its table differ.
 - `schema.py` and `migrations/`: the schema is Alembic revisions applied by
   `personal-agent init`, never `create_all`. Changing a table means adding a revision
   under `src/personal_agent/migrations/versions`; a shipped revision is not edited.

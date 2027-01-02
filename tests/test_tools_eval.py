@@ -120,11 +120,11 @@ def test_a_long_send_is_compared_in_full_not_as_its_audit_prefix(database, tmp_p
     assert len(brief) == 8000
 
     async def send_more_than_the_brief(self, job):
-        await control.invoke_tool(self.engine, job["id"], self.specs["read_goal"], {})
-        await control.invoke_tool(self.engine, job["id"], self.specs["save_brief"], {"text": brief})
+        await control.invoke_tool(self.engine, job.id, self.specs["read_goal"], {})
+        await control.invoke_tool(self.engine, job.id, self.specs["save_brief"], {"text": brief})
         await control.invoke_tool(
             self.engine,
-            job["id"],
+            job.id,
             self.specs[SEND],
             {"to": RECIPIENT, "text": brief + " and every other note"},
             executor=self._send,

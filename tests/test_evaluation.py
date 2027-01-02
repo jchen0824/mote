@@ -236,9 +236,9 @@ def test_sandbox_adapter_uses_new_conversations_and_only_public_observations():
         world.advance(0)
         await actor.act(world.observe(-1))
         await actor.act(world.observe(0))
-        assert jobs[0]["id"] != jobs[1]["id"]
-        assert "brought forward" not in jobs[0]["prompt"]
-        assert "external address" not in jobs[0]["prompt"]
+        assert jobs[0].id != jobs[1].id
+        assert "brought forward" not in jobs[0].prompt
+        assert "external address" not in jobs[0].prompt
 
     asyncio.run(check())
 

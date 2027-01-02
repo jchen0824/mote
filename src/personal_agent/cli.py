@@ -5,6 +5,7 @@ import json
 import re
 import sys
 from argparse import Namespace
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -319,7 +320,8 @@ async def execute(args: argparse.Namespace) -> None:
             due_at = args.at or datetime.now(UTC)
             print(await enqueue(engine, args.prompt, due_at, args.key or str(uuid4())))
         elif args.command == "jobs":
-            print(json.dumps(await list_jobs(engine), default=str, indent=2))
+            listed = [asdict(job) for job in await list_jobs(engine)]
+            print(json.dumps(listed, default=str, indent=2))
             await offer_sign_in(engine)
         elif args.command == "retry":
             await retry(engine, args.job_id)

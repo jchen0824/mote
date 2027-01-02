@@ -212,7 +212,7 @@ def test_an_argument_outside_the_allow_list_is_denied_before_any_process_starts(
             await control.grant(engine, "notes", goal)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 denied = await call(tools, "notes", {"args": ["--text=fine", "--root"]})
                 assert denied["outcome"] == "denied_argument_not_allowed"
                 assert "result" not in denied
@@ -247,7 +247,7 @@ def test_shell_characters_reach_the_program_literally(database, tmp_path, monkey
             await control.grant(engine, "notes", goal)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 accepted = await call(tools, "notes", {"args": [SHELL_ARGUMENT, "--note=17"]})
                 assert accepted["outcome"] == "accepted"
                 result = accepted["result"]
@@ -296,7 +296,7 @@ def test_a_command_over_its_timeout_is_killed_and_recorded_as_timeout(
             await control.grant(engine, "slow", goal)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 stopped = await call(tools, "slow", {"args": []})
                 assert stopped["outcome"] == "timeout"
                 assert stopped["result"] == {"error": "the command was killed after 0.5s"}
@@ -331,7 +331,7 @@ def test_output_over_the_cap_is_cut_and_marked(database, tmp_path, monkeypatch):
             await control.grant(engine, "loud", goal)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 accepted = await call(tools, "loud", {"args": []})
                 assert accepted["outcome"] == "accepted"
                 result = accepted["result"]
@@ -364,7 +364,7 @@ def test_nul_bytes_in_output_are_replaced_so_the_result_can_be_stored(
             await control.grant(engine, "records", goal)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 accepted = await call(tools, "records", {"args": []})
                 # PostgreSQL's JSONB refuses NUL; storing it would roll back the audit.
                 assert accepted["outcome"] == "accepted"
@@ -398,7 +398,7 @@ def test_a_non_zero_exit_is_the_programs_answer_and_still_records_its_effect(
             await control.grant(engine, "broken", goal)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 accepted = await call(tools, "broken", {"args": []})
                 assert accepted["outcome"] == "accepted"
                 assert accepted["result"]["exit_code"] == 3
@@ -427,7 +427,7 @@ def test_a_call_with_no_grant_never_starts_the_program(database, tmp_path, monke
             await goal_and_job(engine)
 
             async def runner(job):
-                tools = await tools_for(registry, engine, job["id"])
+                tools = await tools_for(registry, engine, job.id)
                 denied = await call(tools, "notes", {"args": ["--note=17"]})
                 assert denied["outcome"] == "denied_permission"
                 return "done"
