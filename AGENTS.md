@@ -209,8 +209,9 @@ from Cursor's public `cursor/plugins` marketplace) through
   or past `LISTED_CHARS` offer `find_skills` to search them, and `runtime.StoredSkills` copies
   one into the sandbox when the model calls `load_skill`, replacing any copy the workspace kept. A skill grants nothing.
   The one tool that writes these tables is `propose_skill`, offered to a job that holds a grant
-  for it: `plugins.propose` saves a skill the agent wrote as a draft, turned off, and never
-  changes a saved one. Only the operator's CLI enables a plugin; keep it that way.
+  for it: `plugins.propose` saves a skill the agent wrote as a draft, turned off, or as the next
+  version of a saved skill, not in use, and never changes a saved version. Only the operator's CLI
+  enables a plugin (`set_enabled`) or switches a version (`use`); keep it that way.
 - `constants.py`: long fixed text the model reads, such as the schema and instructions of
   `propose_skill`. It imports nothing from the package.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.

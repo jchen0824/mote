@@ -299,12 +299,30 @@ uv run personal-agent plugin enable weekly-report
 uv run personal-agent plugin remove weekly-report
 ```
 
-`show` prints every file, and works for any plugin. Mote never changes a saved skill, so what you
-read is what you enable; a better version comes as a new draft under another name. A draft holds
-at most 20 files and 100,000 characters, and once 20 drafts wait Mote can add no more until you
+`show` prints every file, and works for any plugin. A draft holds at most 20 files and 100,000
+characters, and once 20 drafts wait, new versions included, Mote can add no more until you
 decide. A draft may repeat something the task read, such as text from a web page, so read it as
 you would a plugin from someone else. No check has yet shown how good a real model is at
 choosing what to save.
+
+### Versions of a skill
+
+Ask Mote to change a skill and it saves a new version under the same name; it may also propose one
+itself. This works for a skill of a plugin you added too, such as `travel:plan-trip`. The new
+version waits, and jobs keep getting the one in use until you switch:
+
+```sh
+uv run personal-agent plugin list                               # the versions, and the one in use
+uv run personal-agent plugin diff weekly-report 2               # what it changes in the one in use
+uv run personal-agent plugin use weekly-report 2                # from the next job on
+uv run personal-agent plugin use weekly-report 1                # go back
+uv run personal-agent plugin remove weekly-report --version 2   # delete one that is not in use
+```
+
+A saved version never changes, so what you read is what you switch to. `plugin enable` and
+`disable` turn a whole plugin on and off and never switch versions. A new version replaces the
+whole skill, so a file Mote leaves out is gone from it, and `diff` shows that as removed. Mote
+writes text files only.
 
 ## Host CLI tools
 

@@ -8,16 +8,18 @@ operator added is what jobs read, whatever later happens to the folder.
 A skill is text and files for the sandbox, and grants nothing: `allowed-tools` in its
 frontmatter is not read, and a tool it mentions still needs its own grant and approval.
 The operator's CLI writes these tables, and so does `propose`, which saves a skill the agent
-wrote. Such a draft is turned off, is never changed afterwards, and only the operator can turn
-it on.
+wrote, or a new version of a saved one. No job gets it until the operator turns it on, and a saved
+version is never changed.
 """
 
 import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from itertools import groupby
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, NoReturn, Self
 
 import yaml
 from pydantic import AfterValidator, BaseModel, ValidationError
@@ -27,6 +29,8 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
+    Integer,
     LargeBinary,
     MetaData,
     String,
@@ -37,8 +41,9 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import TSQUERY, insert
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from .models import SkillVersion
 from .store import storable_text
 
 # Descriptions up to this many characters in total (about 2,000 tokens) go into every job's
@@ -54,9 +59,6 @@ plugins = Table(
     Column("version", String),
     Column("description", String),
     Column("enabled", Boolean, nullable=False),
-    # The job whose agent wrote it, or NULL for a plugin the operator added. Not a foreign key:
-    # checking one would wait for the job's row, which the call that writes this has locked.
-    Column("written_by_job", String),
     Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
 )
 skills = Table(
@@ -67,18 +69,36 @@ skills = Table(
         "plugin", String, ForeignKey("agent_plugins.name", ondelete="CASCADE"), primary_key=True
     ),
     Column("name", String, primary_key=True),
+    # Counts up from 1. A saved version is never changed; a better one gets the next number.
+    Column("version", Integer, primary_key=True, autoincrement=False),
     Column("description", String, nullable=False),
+    # The version jobs get while the plugin is enabled.
+    Column("in_use", Boolean, nullable=False),
+    # The job whose agent wrote it, or NULL for one the operator added. Not a foreign key:
+    # checking one would wait for the job's row, which the call that writes this has locked.
+    Column("written_by_job", String),
+    Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+Index(
+    "agent_skills_one_in_use",
+    skills.c.plugin,
+    skills.c.name,
+    unique=True,
+    postgresql_where=skills.c.in_use,
 )
 skill_files = Table(
     "agent_skill_files",
     metadata,
     Column("plugin", String, primary_key=True),
     Column("skill", String, primary_key=True),
+    Column("version", Integer, primary_key=True, autoincrement=False),
     # Relative to the skill's folder, with forward slashes.
     Column("path", String, primary_key=True),
     Column("content", LargeBinary, nullable=False),
     ForeignKeyConstraint(
-        ["plugin", "skill"], ["agent_skills.plugin", "agent_skills.name"], ondelete="CASCADE"
+        ["plugin", "skill", "version"],
+        ["agent_skills.plugin", "agent_skills.name", "agent_skills.version"],
+        ondelete="CASCADE",
     ),
 )
 
@@ -159,6 +179,9 @@ class WrittenFile(BaseModel):
 class WrittenSkill(Frontmatter):
     """A skill as the agent hands it over; Mote writes the SKILL.md from it."""
 
+    # Which plugin it belongs to, when it is a new version of a skill that is saved already.
+    plugin: Annotated[str, AfterValidator(_plugin_name)]
+    update: bool = False
     instructions: str
     files: list[WrittenFile] = []
 
@@ -307,47 +330,76 @@ def read_plugin(path: Path) -> PluginFolder:
     )
 
 
-async def add(
-    engine: AsyncEngine, plugin: PluginFolder, written_by_job: str | None = None
-) -> dict[str, object]:
+async def _save(
+    connection: AsyncConnection,
+    plugin: str,
+    skill: SkillFolder,
+    version: int,
+    *,
+    in_use: bool,
+    written_by_job: str | None,
+) -> None:
+    await connection.execute(
+        insert(skills).values(
+            plugin=plugin,
+            name=skill.name,
+            version=version,
+            description=skill.description,
+            in_use=in_use,
+            written_by_job=written_by_job,
+        )
+    )
+    await connection.execute(
+        insert(skill_files),
+        [
+            {
+                "plugin": plugin,
+                "skill": skill.name,
+                "version": version,
+                "path": path,
+                "content": content,
+            }
+            for path, content in skill.files.items()
+        ],
+    )
+
+
+async def _save_plugin(
+    connection: AsyncConnection, plugin: PluginFolder, written_by_job: str | None
+) -> bool:
+    """Save a plugin, turned off, with version 1 of its skills; False if its name is taken."""
+    saved = await connection.execute(
+        insert(plugins)
+        .values(
+            name=plugin.name,
+            version=plugin.version,
+            description=plugin.description,
+            enabled=False,
+        )
+        .on_conflict_do_nothing(index_elements=[plugins.c.name])
+    )
+    if saved.rowcount != 1:
+        return False
+    for skill in plugin.skills:
+        await _save(connection, plugin.name, skill, 1, in_use=True, written_by_job=written_by_job)
+    return True
+
+
+async def add(engine: AsyncEngine, plugin: PluginFolder) -> dict[str, object]:
     """Save a new plugin, turned off, and report what the operator is about to turn on.
 
     There is no edit: to change a plugin, remove it and add it again.
     """
     async with engine.begin() as connection:
-        saved = await connection.execute(
-            insert(plugins)
-            .values(
-                name=plugin.name,
-                version=plugin.version,
-                description=plugin.description,
-                enabled=False,
-                written_by_job=written_by_job,
-            )
-            .on_conflict_do_nothing(index_elements=[plugins.c.name])
-        )
-        if saved.rowcount != 1:
+        if not await _save_plugin(connection, plugin, written_by_job=None):
             raise PluginError(f"Plugin {plugin.name!r} already exists; remove it first")
-        for skill in plugin.skills:
-            await connection.execute(
-                insert(skills).values(
-                    plugin=plugin.name, name=skill.name, description=skill.description
-                )
-            )
-            await connection.execute(
-                insert(skill_files),
-                [
-                    {"plugin": plugin.name, "skill": skill.name, "path": path, "content": content}
-                    for path, content in skill.files.items()
-                ],
-            )
     return {
         "plugin": plugin.name,
         "version": plugin.version,
         "enabled": False,
         "skills": [
             {
-                "skill": Skill(plugin.name, skill.name, skill.description).full_name,
+                "skill": full_name(plugin.name, skill.name),
                 "description": skill.description,
                 "files": sorted(skill.files),
                 "ignored_fields": skill.ignored_fields,
@@ -358,10 +410,16 @@ async def add(
     }
 
 
-def read_written(arguments: Mapping[str, object]) -> SkillFolder:
-    """Check a skill the agent wrote, and lay it out as the folder the operator could add."""
+def read_written(arguments: Mapping[str, object]) -> tuple[str, SkillFolder, bool]:
+    """Check a skill the agent wrote, and lay it out as the folder the operator could add.
+
+    Returns its plugin, its folder, and whether it is a new version of a saved skill.
+    """
     source = Path("skill")
-    skill = _check(WrittenSkill, source, arguments)
+    name = str(arguments.get("name"))
+    # Only an update can name a skill inside a plugin; a new one is its own plugin.
+    plugin, own = skill_named(name) if arguments.get("update") else (name, name)
+    skill = _check(WrittenSkill, source, {**arguments, "name": own, "plugin": plugin})
     if not skill.instructions.strip():
         _fail(source, "instructions: must not be empty")
     if len(skill.files) > MAX_WRITTEN_FILES:
@@ -381,84 +439,226 @@ def read_written(arguments: Mapping[str, object]) -> SkillFolder:
     for path in files:
         if any(parent.as_posix() in files for parent in PurePosixPath(path).parents):
             _fail(source, f"files: {path!r} is inside another file")
-    return SkillFolder(skill.name, skill.description, files, ignored_fields=())
+    folder = SkillFolder(skill.name, skill.description, files, ignored_fields=())
+    return skill.plugin, folder, skill.update
+
+
+def full_name(plugin: str, skill: str) -> str:
+    """A skill's name with its plugin's, so two plugins can each have a skill of that name."""
+    return skill if skill == plugin else f"{plugin}:{skill}"
+
+
+def skill_named(name: str) -> tuple[str, str]:
+    """The plugin and the skill that a full name stands for."""
+    plugin, _, skill = name.partition(":")
+    return plugin, skill or plugin
+
+
+async def _versions(connection: AsyncConnection, plugin: str, skill: str) -> list[SkillVersion]:
+    """A skill's versions, oldest first. The plugin stays locked until the transaction ends."""
+    await connection.execute(
+        select(plugins.c.name).where(plugins.c.name == plugin).with_for_update()
+    )
+    rows = await connection.execute(
+        select(skills)
+        .where(skills.c.plugin == plugin, skills.c.name == skill)
+        .order_by(skills.c.version)
+    )
+    return [SkillVersion.from_row(row) for row in rows.mappings()]
+
+
+async def _saved_files(
+    connection: AsyncConnection, saved: "Skill | SkillVersion"
+) -> dict[str, bytes]:
+    query = (
+        select(skill_files.c.path, skill_files.c.content)
+        .join(skills, skill_files.c.plugin == skills.c.plugin)
+        .where(skill_files.c.skill == skills.c.name, skill_files.c.version == skills.c.version)
+        .where(
+            skills.c.plugin == saved.plugin,
+            skills.c.name == saved.name,
+            skills.c.version == saved.version,
+            skills.c.created_at == saved.created_at,
+        )
+    )
+    return {path: content for path, content in await connection.execute(query)}
+
+
+async def _waiting(connection: AsyncConnection) -> int:
+    """How many versions the agent wrote that the operator has not put to use."""
+    current = skills.alias()
+    newer = (
+        select(current.c.version)
+        .where(current.c.plugin == skills.c.plugin, current.c.name == skills.c.name)
+        .where(current.c.in_use, current.c.version < skills.c.version)
+        .exists()
+    )
+    query = (
+        select(func.count())
+        .select_from(skills.join(plugins, plugins.c.name == skills.c.plugin))
+        .where(skills.c.written_by_job.is_not(None))
+        .where(newer | (skills.c.in_use & ~plugins.c.enabled))
+    )
+    return await connection.scalar(query) or 0
 
 
 async def propose(
     engine: AsyncEngine, job_id: str, arguments: Mapping[str, object]
 ) -> dict[str, object]:
-    """Save a skill the agent wrote as a draft: a plugin of that one skill, turned off.
+    """Save a skill the agent wrote, or a new version of a saved one, for the operator to turn on.
 
-    A draft is never replaced, so what the operator read is what they turn on. A job that runs
-    again after its worker died gets the same answer for the same skill.
+    A new skill is a plugin of that one skill, turned off. A new version is not in use. Neither is
+    changed afterwards, so what the operator read is what they turn on. A job that runs again
+    after its worker died gets the same answer for the same skill.
     """
-    skill = read_written(arguments)
-    saved = {
-        "skill": skill.name,
-        "enabled": False,
-        "next": f"The operator reads it with `personal-agent plugin show {skill.name}` and turns "
-        f"it on with `personal-agent plugin enable {skill.name}`. Until then no job can use it.",
-    }
-    async with engine.connect() as connection:
-        drafts = plugins.c.written_by_job.is_not(None) & ~plugins.c.enabled
-        waiting = await connection.scalar(select(func.count()).select_from(plugins).where(drafts))
-        writer = await connection.scalar(
-            select(plugins.c.written_by_job).where(plugins.c.name == skill.name)
+    plugin, skill, is_update = read_written(arguments)
+    name = full_name(plugin, skill.name)
+    async with engine.begin() as connection:
+        saved = await _versions(connection, plugin, skill.name)
+        for version in saved:
+            if await _saved_files(connection, version) == skill.files:
+                if version.written_by_job == job_id:
+                    return await _proposed(connection, name, version)
+                raise PluginError(f"{name!r} already has this text, as version {version.version}")
+        if is_update and not saved:
+            raise PluginError(f"There is no skill {name!r} to update")
+        if (waiting := await _waiting(connection)) >= MAX_DRAFTS:
+            raise PluginError(f"{waiting} drafts already wait for the operator; propose no more")
+        if is_update:
+            number = saved[-1].version + 1
+            await _save(connection, plugin, skill, number, in_use=False, written_by_job=job_id)
+        elif saved or not await _save_plugin(
+            connection, PluginFolder(plugin, None, None, (skill,), ()), written_by_job=job_id
+        ):
+            raise PluginError(
+                f"{name!r} is taken; use another name, or set `update` to save a new version of it"
+            )
+        latest = (await _versions(connection, plugin, skill.name))[-1]
+        return await _proposed(connection, name, latest)
+
+
+async def _proposed(
+    connection: AsyncConnection, name: str, saved: SkillVersion
+) -> dict[str, object]:
+    """Tell the agent, and through it the operator, what happens to the version next."""
+    number = saved.version
+    enabled = await connection.scalar(
+        select(plugins.c.enabled).where(plugins.c.name == saved.plugin)
+    )
+    enable = f"`personal-agent plugin enable {saved.plugin}`"
+    if number == 1:
+        steps = f"reads it with `personal-agent plugin show {name}` and turns it on with {enable}"
+    else:
+        steps = (
+            f"compares it with `personal-agent plugin diff {name} {number}` and switches to it "
+            f"with `personal-agent plugin use {name} {number}`"
         )
-    if writer == job_id:
-        own = Skill(skill.name, skill.name, skill.description)
-        if await SkillLibrary(engine).files(own) == skill.files:
-            return saved
-    if (waiting or 0) >= MAX_DRAFTS:
-        raise PluginError(f"{waiting} drafts already wait for the operator; propose no more")
-    plugin = PluginFolder(skill.name, None, None, (skill,), ())
-    try:
-        await add(engine, plugin, written_by_job=job_id)
-    except PluginError:
-        raise PluginError(
-            f"{skill.name!r} is taken, and a saved skill is never replaced; if yours is "
-            "different, use another name"
-        ) from None
-    return saved
+        if not enabled:
+            steps += f", then {enable}"
+    return {
+        "skill": name,
+        "version": number,
+        "waiting": not (saved.in_use and enabled),
+        "next": f"The operator {steps}. Until then no job gets this version.",
+    }
 
 
-async def show(engine: AsyncEngine, name: str) -> list[tuple[str, bytes]]:
-    """Every file of a plugin, so the operator can read a skill before turning it on."""
+async def show(engine: AsyncEngine, name: str, version: int | None = None) -> dict[str, bytes]:
+    """The files of a plugin or of one of its skills, so the operator can read them first.
+
+    Without a version, the ones in use. A version belongs to one skill, so it needs that name.
+    """
+    plugin, skill = skill_named(name)
     query = (
         select(skill_files.c.skill, skill_files.c.path, skill_files.c.content)
-        .where(skill_files.c.plugin == name)
+        .join(skills, skill_files.c.plugin == skills.c.plugin)
+        .where(skill_files.c.skill == skills.c.name, skill_files.c.version == skills.c.version)
+        .where(skill_files.c.plugin == plugin)
         # SKILL.md first, then the files it refers to.
         .order_by(skill_files.c.skill, skill_files.c.path != SKILL_FILE, skill_files.c.path)
     )
+    if version is not None or ":" in name:
+        query = query.where(skills.c.name == skill)
+    query = query.where(skills.c.in_use if version is None else skills.c.version == version)
     async with engine.connect() as connection:
         rows = (await connection.execute(query)).all()
     if not rows:
-        raise PluginError(f"Unknown plugin {name!r}")
-    return [(f"{skill}/{path}", content) for skill, path, content in rows]
+        if version is not None:
+            raise PluginError(f"{name!r} has no version {version}")
+        raise PluginError(f"Unknown plugin or skill {name!r}")
+    return {f"{skill}/{path}": content for skill, path, content in rows}
 
 
 async def listing(engine: AsyncEngine) -> list[dict[str, Any]]:
     async with engine.connect() as connection:
         rows = await connection.execute(select(plugins).order_by(plugins.c.name))
         found = {row["name"]: {**row, "skills": []} for row in rows.mappings()}
-        for row in await connection.execute(select(skills).order_by(skills.c.name)):
-            skill = Skill(*row)
+        versions = await connection.execute(
+            select(skills).order_by(skills.c.plugin, skills.c.name, skills.c.version)
+        )
+        for (plugin, _), group in groupby(
+            (SkillVersion.from_row(row) for row in versions.mappings()),
+            key=lambda version: (version.plugin, version.name),
+        ):
             # One added since the first query is left for the next listing.
-            if skill.plugin in found:
-                found[skill.plugin]["skills"].append(
-                    {"skill": skill.full_name, "description": skill.description}
-                )
+            if plugin in found:
+                found[plugin]["skills"].append(_listed(list(group)))
     return list(found.values())
 
 
-async def set_enabled(engine: AsyncEngine, name: str, enabled: bool) -> None:
-    """Offer a plugin's skills, or stop offering them, from the next job on."""
+def _listed(versions: list[SkillVersion]) -> dict[str, object]:
+    current = next(version for version in versions if version.in_use)
+    return {
+        "skill": full_name(current.plugin, current.name),
+        "description": current.description,
+        "using": current.version,
+        "versions": [
+            {
+                "version": version.version,
+                "written_by_job": version.written_by_job,
+                "created_at": version.created_at,
+            }
+            for version in versions
+        ],
+    }
+
+
+async def set_enabled(engine: AsyncEngine, name: str, enabled: bool) -> dict[str, int]:
+    """Offer a plugin's skills, or stop offering them, from the next job on.
+
+    Returns the version in use of each. This never changes them: see `use`.
+    """
     async with engine.begin() as connection:
         changed = await connection.execute(
             update(plugins).where(plugins.c.name == name).values(enabled=enabled)
         )
-    if changed.rowcount != 1:
-        raise PluginError(f"Unknown plugin {name!r}")
+        if changed.rowcount != 1:
+            raise PluginError(f"Unknown plugin {name!r}")
+        rows = await connection.execute(
+            select(skills).where(skills.c.plugin == name, skills.c.in_use).order_by(skills.c.name)
+        )
+        current = [SkillVersion.from_row(row) for row in rows.mappings()]
+    return {full_name(saved.plugin, saved.name): saved.version for saved in current}
+
+
+async def use(engine: AsyncEngine, name: str, version: int) -> bool:
+    """Switch a skill to a newer or an older version from the next job on.
+
+    Returns whether its plugin is enabled, because this does not turn on one that is off.
+    """
+    plugin, skill = skill_named(name)
+    this = (skills.c.plugin == plugin) & (skills.c.name == skill)
+    async with engine.begin() as connection:
+        if version not in [saved.version for saved in await _versions(connection, plugin, skill)]:
+            raise PluginError(f"{name!r} has no version {version}")
+        # Two statements, because the index allows one version in use at every moment.
+        await connection.execute(update(skills).where(this, skills.c.in_use).values(in_use=False))
+        await connection.execute(
+            update(skills).where(this, skills.c.version == version).values(in_use=True)
+        )
+        return bool(
+            await connection.scalar(select(plugins.c.enabled).where(plugins.c.name == plugin))
+        )
 
 
 async def remove(engine: AsyncEngine, name: str) -> None:
@@ -469,6 +669,22 @@ async def remove(engine: AsyncEngine, name: str) -> None:
         raise PluginError(f"Unknown plugin {name!r}")
 
 
+async def remove_version(engine: AsyncEngine, name: str, version: int) -> None:
+    """Delete one version of a skill that is not in use, such as a draft the operator refused."""
+    plugin, skill = skill_named(name)
+    async with engine.begin() as connection:
+        saved = {v.version: v for v in await _versions(connection, plugin, skill)}
+        if version not in saved:
+            raise PluginError(f"{name!r} has no version {version}")
+        if saved[version].in_use:
+            raise PluginError(f"Version {version} of {name!r} is in use; switch to another first")
+        await connection.execute(
+            delete(skills).where(
+                skills.c.plugin == plugin, skills.c.name == skill, skills.c.version == version
+            )
+        )
+
+
 # With slots, the SDK copies one for each run as a value; it would write to its fields without.
 @dataclass(frozen=True, slots=True)
 class Skill:
@@ -477,11 +693,17 @@ class Skill:
     plugin: str
     name: str
     description: str
+    version: int
+    # A removed version's number can come back with other text; this tells the two apart.
+    created_at: datetime
+
+    @classmethod
+    def of(cls, saved: SkillVersion) -> Self:
+        return cls(saved.plugin, saved.name, saved.description, saved.version, saved.created_at)
 
     @property
     def full_name(self) -> str:
-        """Its name with its plugin's, so two plugins can each have a skill of that name."""
-        return self.name if self.name == self.plugin else f"{self.plugin}:{self.name}"
+        return full_name(self.plugin, self.name)
 
     @property
     def folder(self) -> PurePosixPath:
@@ -502,11 +724,12 @@ class SkillLibrary:
         query = (
             select(skills)
             .join(plugins, plugins.c.name == skills.c.plugin)
-            .where(plugins.c.enabled)
+            .where(plugins.c.enabled, skills.c.in_use)
             .order_by(skills.c.plugin, skills.c.name)
         )
         async with self.engine.connect() as connection:
-            return tuple(Skill(*row) for row in await connection.execute(query))
+            rows = await connection.execute(query)
+            return tuple(Skill.of(SkillVersion.from_row(row)) for row in rows.mappings())
 
     async def search(self, text: str) -> tuple[Skill, ...]:
         """The enabled skills that share a word with this text, best match first.
@@ -520,17 +743,15 @@ class SkillLibrary:
         query = (
             select(skills)
             .join(plugins, plugins.c.name == skills.c.plugin)
-            .where(plugins.c.enabled, words.bool_op("@@")(wanted))
+            .where(plugins.c.enabled, skills.c.in_use, words.bool_op("@@")(wanted))
             .order_by(func.ts_rank(words, wanted).desc(), skills.c.plugin, skills.c.name)
             .limit(MAX_FOUND)
         )
         async with self.engine.connect() as connection:
-            return tuple(Skill(*row) for row in await connection.execute(query))
+            rows = await connection.execute(query)
+            return tuple(Skill.of(SkillVersion.from_row(row)) for row in rows.mappings())
 
     async def files(self, skill: Skill) -> dict[str, bytes]:
-        """Read a skill's files, or none if its plugin was removed after the job started."""
-        query = select(skill_files.c.path, skill_files.c.content).where(
-            skill_files.c.plugin == skill.plugin, skill_files.c.skill == skill.name
-        )
+        """Read the files of the version the job was given, or none if it was removed since."""
         async with self.engine.connect() as connection:
-            return {path: content for path, content in await connection.execute(query)}
+            return await _saved_files(connection, skill)

@@ -152,7 +152,11 @@ def test_the_operator_manages_a_plugin_from_the_command_line(
     assert [skill["skill"] for skill in added["skills"]] == ["travel:plan-trip"]
     with pytest.raises(SystemExit, match="'travel' already exists"):
         command("add", root)
-    assert command("enable", "travel") == {"plugin": "travel", "enabled": True}
+    assert command("enable", "travel") == {
+        "plugin": "travel",
+        "enabled": True,
+        "using": {"travel:plan-trip": 1},
+    }
     [listed] = command("list")
     assert (listed["name"], listed["version"], listed["enabled"]) == ("travel", "1.0.0", True)
     assert [skill["skill"] for skill in listed["skills"]] == ["travel:plan-trip"]
