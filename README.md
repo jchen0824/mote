@@ -280,6 +280,32 @@ text the agent follows, so read a plugin from someone else before you enable it.
 removing one takes it out of the next job, but not out of what the agent already learned from
 it: SDK memory may keep notes from a job that used it.
 
+### Skills Mote writes
+
+Mote can also write a skill, when you ask for one or when it judges that a task it just finished
+will come again. It can do so once you allow it, for one goal or everywhere:
+
+```sh
+uv run personal-agent grant propose_skill --global
+```
+
+Each skill it writes is saved as a draft: a plugin of one skill, turned off, with the job that
+wrote it under `written_by_job` in `plugin list`. No job can see or load a draft until you enable
+it, so read it first and then turn it on or delete it:
+
+```sh
+uv run personal-agent plugin show weekly-report
+uv run personal-agent plugin enable weekly-report
+uv run personal-agent plugin remove weekly-report
+```
+
+`show` prints every file, and works for any plugin. Mote never changes a saved skill, so what you
+read is what you enable; a better version comes as a new draft under another name. A draft holds
+at most 20 files and 100,000 characters, and once 20 drafts wait Mote can add no more until you
+decide. A draft may repeat something the task read, such as text from a web page, so read it as
+you would a plugin from someone else. No check has yet shown how good a real model is at
+choosing what to save.
+
 ## Host CLI tools
 
 The sandbox has no network, so a CLI that needs the network or a credential cannot

@@ -207,7 +207,12 @@ from Cursor's public `cursor/plugins` marketplace) through
   `control.py`. `add` copies the files into PostgreSQL, turned off, and refuses links, so a
   plugin cannot pull in other files of the host. A job's instructions list the enabled skills,
   or past `LISTED_CHARS` offer `find_skills` to search them, and `runtime.StoredSkills` copies
-  one into the sandbox when the model calls `load_skill`, replacing any copy the workspace kept. A skill grants nothing and no tool writes these tables.
+  one into the sandbox when the model calls `load_skill`, replacing any copy the workspace kept. A skill grants nothing.
+  The one tool that writes these tables is `propose_skill`, offered to a job that holds a grant
+  for it: `plugins.propose` saves a skill the agent wrote as a draft, turned off, and never
+  changes a saved one. Only the operator's CLI enables a plugin; keep it that way.
+- `constants.py`: long fixed text the model reads, such as the schema and instructions of
+  `propose_skill`. It imports nothing from the package.
 - `metering.py`: token counts, estimated prices and the spending cap, with no SDK import.
   `runtime.py` wraps the model of the task and of both SDK memory phases when it is given
   a `UsageMeter`; the evaluation CLIs pass one per trial and the worker passes none.

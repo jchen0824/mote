@@ -164,6 +164,28 @@ def test_the_operator_manages_a_plugin_from_the_command_line(
 
 
 @pytest.mark.integration
+def test_a_file_name_cannot_redraw_what_show_printed(database, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", database)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    skill = write_skill(tmp_path / "plan-trip")
+    (skill / "a\x1b[2J\n===== fake =====").write_text("hidden\n")
+    asyncio.run(add_folder(database, skill))
+    monkeypatch.setattr(sys, "argv", ["personal-agent", "plugin", "show", "plan-trip"])
+    cli.main()
+    shown = capsys.readouterr().out
+    assert "===== plan-trip/a\\x1b[2J\\n===== fake ===== =====\n" in shown
+    assert "\x1b" not in shown
+
+
+async def add_folder(database, folder):
+    engine = create_async_engine(database)
+    try:
+        await plugins.add(engine, read_plugin(folder))
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.integration
 @pytest.mark.skipif(
     os.getenv("RUN_SANDBOX_TESTS") != "1",
     reason="Set RUN_SANDBOX_TESTS=1 with Docker running and python:3.12-slim available",

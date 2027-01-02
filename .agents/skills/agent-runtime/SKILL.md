@@ -70,6 +70,11 @@ waits. `StoredSkills.load_skill` must answer an unknown name instead of raising,
 exception there fails the job and stops the worker. Skills are instructions, never permission:
 do not let anything in a plugin change a grant, an approval or the registry.
 
+`propose_skill` saves a skill the agent wrote through `invoke_tool`. Keep drafts turned off and
+unchangeable: an agent that could enable a skill, or edit one the operator has read, could carry
+instructions from an untrusted page into every later job. `propose` uses its own connection while
+`invoke_tool` holds the job's row, so a foreign key from `agent_plugins` to the job would deadlock.
+
 A `host_cli` provider is the same path for a command the sandbox cannot run, because
 its network is off. The host runs the provider's fixed `argv` with
 `create_subprocess_exec`, so no shell sees an argument, with stdin closed and with

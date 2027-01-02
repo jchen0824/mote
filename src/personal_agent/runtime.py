@@ -89,13 +89,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from . import control
 from .config import Settings
+from .constants import PROPOSE_SKILL_INSTRUCTIONS, PROPOSE_SKILL_SCHEMA
 from .credentials import CredentialError
 from .metering import Phase, Tokens, UsageMeter
 from .models import Job, Paused, PendingCall
-from .plugins import Skill, SkillLibrary, fits_in_instructions
+from .plugins import Skill, SkillLibrary, fits_in_instructions, propose
 from .store import paused_jobs, paused_run
 from .tools import (
     NO_TOOLS,
+    PROPOSE_SKILL,
     HostCommand,
     HttpServer,
     McpServer,
@@ -630,6 +632,21 @@ def skill_search_instructions(count: int) -> str:
     )
 
 
+def propose_skill_tool(engine: AsyncEngine, job_id: str) -> FunctionTool:
+    async def execute(arguments: Mapping[str, object]) -> dict[str, object]:
+        return await propose(engine, job_id, arguments)
+
+    return audited_tool(
+        engine,
+        job_id,
+        PROPOSE_SKILL,
+        description="Save a skill you wrote as a draft for the operator to read and turn on.",
+        schema=PROPOSE_SKILL_SCHEMA,
+        execute=execute,
+        strict=True,
+    )
+
+
 async def clear_skills(sandbox: BaseSandboxSession, keep: Collection[str]) -> None:
     """Remove the skill copies earlier jobs left, except those of the jobs in `keep`."""
     if not keep:
@@ -759,6 +776,11 @@ class SandboxRunner:
                     skill_instructions = skill_search_instructions(len(skills))
                 source = StoredSkills(skills=skills, read=self.skills.files)
                 capabilities.append(Skills(lazy_from=source, skills_path=f"{SKILLS_DIR}/{job.id}"))
+            if self.skills is not None and await control.holds_grant(
+                self.engine, job.id, PROPOSE_SKILL
+            ):
+                skill_tools.append(propose_skill_tool(self.engine, job.id))
+                skill_instructions += PROPOSE_SKILL_INSTRUCTIONS
             agent = SandboxAgent(
                 name="Personal assistant",
                 model=task_model,

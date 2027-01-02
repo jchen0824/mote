@@ -38,6 +38,12 @@ The sandbox's own shell and file tools are not registry tools, so they never ask
 `load_skill`, which copies a skill the operator enabled into the sandbox, and `find_skills`,
 which searches the enabled ones.
 
+`propose_skill`, which saves a skill the agent wrote, needs a grant but no approval, because
+saving it changes no job: the draft is turned off, cannot be changed afterwards, and only
+`personal-agent plugin enable` turns it on. The operator's decision is that command. Test:
+`test_a_skill_the_agent_writes_waits_for_the_operator` in
+[test_written_skills.py](../tests/test_written_skills.py).
+
 Tests: `test_approval_binds_to_job_tool_and_arguments` and
 `test_a_host_cli_tool_waits_for_the_operator_before_it_runs` in
 [test_approvals.py](../tests/test_approvals.py), and
