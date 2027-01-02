@@ -319,7 +319,9 @@ uv run personal-agent plugin use weekly-report 1                # go back
 uv run personal-agent plugin remove weekly-report --version 2   # delete one that is not in use
 ```
 
-A saved version never changes, so what you read is what you switch to. `plugin enable` and
+A running job keeps the version it started with. A job that waits for your approval reads your
+choices again when it continues: it keeps a copy it already loaded, and gets the version in use if
+it loads the skill again. A saved version never changes, so what you read is what you switch to. `plugin enable` and
 `disable` turn a whole plugin on and off and never switch versions. A new version replaces the
 whole skill, so a file Mote leaves out is gone from it, and `diff` shows that as removed. Mote
 writes text files only.

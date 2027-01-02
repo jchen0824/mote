@@ -644,6 +644,7 @@ async def set_enabled(engine: AsyncEngine, name: str, enabled: bool) -> dict[str
 async def use(engine: AsyncEngine, name: str, version: int) -> bool:
     """Switch a skill to a newer or an older version from the next job on.
 
+    A paused job counts as one when it continues, as it does for a plugin turned off meanwhile.
     Returns whether its plugin is enabled, because this does not turn on one that is off.
     """
     plugin, skill = skill_named(name)

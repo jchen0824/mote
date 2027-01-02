@@ -350,11 +350,29 @@ def test_a_paused_job_finds_its_skill_after_another_job_ran(database, tmp_path, 
             status, seen = await run([look], done)
             assert (status, seen["look"].count("cost.py")) == ("completed", 1)
 
+            # The operator switches versions while the job waits. It keeps the copy it loaded, and
+            # loading again gives it the version now in use, all of it.
+            better = {
+                "name": "travel:plan-trip",
+                "update": True,
+                "description": "Use when planning a trip.",
+                "instructions": "Run cost.py.",
+                "files": [{"path": "cost.py", "content": "print('cost', 50 + 50)"}],
+            }
+            await plugins.propose(engine, "job", better)
+            await plugins.use(engine, "travel:plan-trip", 2)
             [request] = await control.list_approvals(engine)
             await control.decide_approval(engine, request["id"], approve=False)
-            status, seen = await run([use], done)
+            again = function_call("load_skill", {"skill_name": "travel:plan-trip"}, call_id="again")
+            use_again = function_call(
+                "exec_command",
+                {"cmd": f"python $(find {runtime.SKILLS_DIR} -name cost.py)"},
+                call_id="use-again",
+            )
+            status, seen = await run([use], [again], [use_again], done)
             assert status == "completed"
             assert "cost 42" in seen["use"]
+            assert "cost 100" in seen["use-again"]
 
             # With nothing paused, the next job starts with no copies at all.
             await enqueue(engine, "A last task", datetime.now(UTC), "last")
