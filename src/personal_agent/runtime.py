@@ -640,7 +640,7 @@ def propose_skill_tool(engine: AsyncEngine, job_id: str) -> FunctionTool:
         engine,
         job_id,
         PROPOSE_SKILL,
-        description="Save a skill you wrote as a draft for the operator to read and turn on.",
+        description="Save a skill you wrote, or a new version of one, for the operator to turn on.",
         schema=PROPOSE_SKILL_SCHEMA,
         execute=execute,
         strict=True,

@@ -16,7 +16,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from personal_agent import control, schema, store
+from personal_agent import control, plugins, schema, store
 from personal_agent.models import OperatorDecision
 from personal_agent.tools import BUILTIN_SPECS
 
@@ -320,3 +320,65 @@ def test_approvals_saved_before_0005_resume_under_one_pause(database):
     asyncio.run(scenario())
     assert asyncio.run(inspect_database(database, drift)) == []
     assert asyncio.run(inspect_database(database, revision_of)) == head()
+
+
+SKILLS_AT_0011 = """
+INSERT INTO agent_plugins (name, enabled, written_by_job, created_at)
+VALUES ('report', true, 'job-1', '2026-12-31T10:00:00Z'),
+       ('travel', false, NULL, '2026-12-30T10:00:00Z');
+INSERT INTO agent_skills (plugin, name, description)
+VALUES ('report', 'report', 'r'), ('travel', 'plan', 'p'), ('travel', 'pack', 'p');
+INSERT INTO agent_skill_files (plugin, skill, path, content)
+VALUES ('report', 'report', 'SKILL.md', 'one'), ('travel', 'plan', 'SKILL.md', 'two'),
+       ('travel', 'pack', 'SKILL.md', 'three');
+"""
+
+
+@pytest.mark.integration
+def test_skills_saved_before_0012_become_version_1_in_use(database):
+    """They keep their files and author, and going down again keeps the version in use."""
+
+    async def scenario():
+        engine = create_async_engine(database)
+        script = create_async_engine(database, isolation_level="AUTOCOMMIT")
+
+        async def move(change, revision):
+            async with engine.begin() as connection:
+                await connection.run_sync(
+                    lambda sync: change(schema.config(sync), revision),
+                )
+
+        try:
+            await run_script(script, "DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+            await move(command.upgrade, "0011")
+            await run_script(script, SKILLS_AT_0011)
+            await move(command.upgrade, "0012")
+
+            report, travel = await plugins.listing(engine)
+            [saved] = report["skills"]
+            assert (saved["using"], len(saved["versions"])) == (1, 1)
+            assert saved["versions"][0]["written_by_job"] == "job-1"
+            assert saved["versions"][0]["created_at"] == report["created_at"]
+            assert [skill["versions"][0]["written_by_job"] for skill in travel["skills"]] == [
+                None,
+                None,
+            ]
+            [offered] = await plugins.SkillLibrary(engine).index()
+            assert await plugins.SkillLibrary(engine).files(offered) == {"SKILL.md": b"one"}
+
+            update = {"name": "report", "update": True, "description": "r", "instructions": "new"}
+            await plugins.propose(engine, "job-2", update)
+            await plugins.use(engine, "report", 2)
+            await move(command.downgrade, "0011")
+            await move(command.upgrade, "0012")
+            files = await plugins.show(engine, "report")
+            assert files["report/SKILL.md"].endswith(b"new\n")
+            assert len(await plugins.show(engine, "travel")) == 2
+            [saved] = (await plugins.listing(engine))[0]["skills"]
+            assert saved["versions"][0]["written_by_job"] == "job-2"
+        finally:
+            await script.dispose()
+            await engine.dispose()
+
+    asyncio.run(scenario())
+    assert asyncio.run(inspect_database(database, drift)) == []
