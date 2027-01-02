@@ -16,7 +16,16 @@ from .episode import Limits
 from .grading import GRADER_VERSION
 from .sandbox_actor import ACTOR_PROMPT_VERSION
 from .spending import add_spending_arguments, model_price
-from .trials import Trial, plan, planned_wakes, render, summarize, used_wakes
+from .trials import (
+    Trial,
+    hit_cap,
+    plan,
+    planned_wakes,
+    reached_an_end,
+    render,
+    summarize,
+    used_wakes,
+)
 from .world import SCENARIO_VERSION, SCENARIOS, scenario
 
 
@@ -86,25 +95,16 @@ def load(path: Path) -> dict[str, Any] | None:
     return loaded
 
 
-def hit_cap(report: dict[str, Any]) -> bool:
-    return bool((report.get("result") or {}).get("error") == "spend_limit")
-
-
 def spent_wakes(root: Path) -> int:
     """Wakes used by every trial in the run, set-aside ones included."""
     return sum(used_wakes(json.loads(p.read_text())) for p in root.glob("*/*/seed-*/report.json"))
 
 
 def finished_reports(root: Path, trials: Sequence[Trial]) -> dict[Trial, dict[str, Any]]:
-    """Reports of trials that reached an end. A failure is a result.
-
-    A trial cut off by the run's shared cap is not: it says how much was left, not how
-    the policy did.
-    """
     found = {}
     for trial in trials:
         report = load(root / trial.path / "report.json")
-        if report is not None and report["status"] != "running" and not hit_cap(report):
+        if report is not None and reached_an_end(report):
             found[trial] = report
     return found
 

@@ -73,6 +73,7 @@ ACTIONS = {
     "night-move-urgent": {"prepare_brief": 2, "notify": 2},
     "night-move-wait": {"prepare_brief": 2, "notify": 2},
     "client-meeting": {"ask": 1, "prepare_brief": 1, "notify": 1},
+    "project-notes": {"prepare_brief": 1, "notify": 1},
 }
 SCENARIOS = ("memory", "meeting-moved", "quiet-week", *ACTIONS)
 
