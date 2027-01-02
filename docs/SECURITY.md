@@ -39,9 +39,12 @@ The sandbox's own shell and file tools are not registry tools, so they never ask
 which searches the enabled ones.
 
 `propose_skill`, which saves a skill the agent wrote, needs a grant but no approval, because
-saving it changes no job: the draft is turned off, cannot be changed afterwards, and only
-`personal-agent plugin enable` turns it on. The operator's decision is that command. Test:
-`test_a_skill_the_agent_writes_waits_for_the_operator` in
+saving it changes no job. A new skill is turned off until `personal-agent plugin enable`, and a new
+version of a saved skill is not in use until `personal-agent plugin use`; enabling the plugin does
+not switch to it. The operator's decision is that command. Neither can be changed afterwards, and a
+job started with a version that was then removed never gets another text under its number. Tests:
+`test_a_skill_the_agent_writes_waits_for_the_operator` and
+`test_a_saved_version_never_changes_and_a_new_one_waits` in
 [test_written_skills.py](../tests/test_written_skills.py).
 
 Tests: `test_approval_binds_to_job_tool_and_arguments` and

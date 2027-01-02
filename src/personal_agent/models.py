@@ -161,3 +161,14 @@ def require_finished_output(output: str | Paused) -> str:
     if isinstance(output, Paused):
         raise RuntimeError("The run paused for an approval that this caller cannot give")
     return output
+
+
+@dataclass(frozen=True, kw_only=True)
+class SkillVersion(Row):
+    plugin: str
+    name: str
+    version: int
+    description: str
+    in_use: bool
+    written_by_job: str | None
+    created_at: datetime

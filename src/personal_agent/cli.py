@@ -5,8 +5,10 @@ import json
 import re
 import sys
 from argparse import Namespace
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
+from difflib import unified_diff
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -110,12 +112,24 @@ def parser() -> argparse.ArgumentParser:
     ).add_argument("folder", type=Path)
     plugin.add_parser("list", help="Show every plugin and its skills")
     for action, purpose in (
-        ("show", "Print a plugin's files, to read a skill before enabling it"),
         ("enable", "Offer a plugin's skills from the next job on"),
         ("disable", "Stop offering a plugin's skills from the next job on"),
-        ("remove", "Delete a plugin and its skills"),
     ):
         plugin.add_parser(action, help=purpose).add_argument("name")
+    for action, purpose in (
+        ("show", "Print the files of a plugin or skill, to read it before enabling it"),
+        ("remove", "Delete a plugin and its skills, or one version of a skill"),
+    ):
+        command = plugin.add_parser(action, help=purpose)
+        command.add_argument("name")
+        command.add_argument("--version", type=int, help="Only this version of the skill")
+    for action, purpose in (
+        ("diff", "Show what a version of a skill changes in the one in use"),
+        ("use", "Switch a skill to another version, newer or older, from the next job on"),
+    ):
+        command = plugin.add_parser(action, help=purpose)
+        command.add_argument("name")
+        command.add_argument("version", type=int)
     pause = commands.add_parser("pause-goal", help="Disable actions and future wakes for a goal")
     pause.add_argument("goal_id")
     event = commands.add_parser(
@@ -213,6 +227,25 @@ def readable(content: bytes) -> str:
     return spelled_out(text, keep="\n\t")
 
 
+def differences(before: Mapping[str, bytes], after: Mapping[str, bytes]) -> Iterator[str]:
+    """What changed between two versions of a skill, file by file, for a terminal."""
+    for path in [*before, *(path for path in after if path not in before)]:
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        change = "added" if old is None else "removed" if new is None else "changed"
+        yield f"===== {spelled_out(path)} ({change}) ====="
+        try:
+            # Compared before anything is spelled out, so no change can look like none.
+            was, now = ((content or b"").decode().split("\n") for content in (old, new))
+        except UnicodeDecodeError:
+            yield f"(not text: {len(old or b'')} bytes before, {len(new or b'')} after)"
+            continue
+        # The first two lines of a unified diff name the files, as the line above already does.
+        for line in list(unified_diff(was, now, lineterm=""))[2:]:
+            yield spelled_out(line, keep="\t")
+
+
 async def manage_plugin(engine: AsyncEngine, args: Namespace) -> object:
     """Run one `plugin` command and return what to print."""
     if args.action == "add":
@@ -220,11 +253,17 @@ async def manage_plugin(engine: AsyncEngine, args: Namespace) -> object:
     if args.action == "list":
         return await plugins.listing(engine)
     if args.action == "remove":
+        if args.version is not None:
+            await plugins.remove_version(engine, args.name, args.version)
+            return {"skill": args.name, "version": args.version, "removed": True}
         await plugins.remove(engine, args.name)
         return {"plugin": args.name, "removed": True}
+    if args.action == "use":
+        on = await plugins.use(engine, args.name, args.version)
+        return {"skill": args.name, "using": args.version, "enabled": on}
     enabled = args.action == "enable"
-    await plugins.set_enabled(engine, args.name, enabled)
-    return {"plugin": args.name, "enabled": enabled}
+    using = await plugins.set_enabled(engine, args.name, enabled)
+    return {"plugin": args.name, "enabled": enabled, "using": using}
 
 
 async def ended_sign_ins(engine: AsyncEngine) -> list[str]:
@@ -294,8 +333,14 @@ async def execute(args: argparse.Namespace) -> None:
         elif args.command == "connector":
             print(json.dumps(await manage_connector(engine, settings, args), default=str, indent=2))
         elif args.command == "plugin" and args.action == "show":
-            for path, content in await plugins.show(engine, args.name):
+            for path, content in (await plugins.show(engine, args.name, args.version)).items():
                 print(f"===== {spelled_out(path)} =====\n{readable(content)}")
+        elif args.command == "plugin" and args.action == "diff":
+            # The name with its plugin's, because a plugin's name alone stands for all its skills.
+            skill = ":".join(plugins.skill_named(args.name))
+            current = await plugins.show(engine, skill)
+            for line in differences(current, await plugins.show(engine, skill, args.version)):
+                print(line)
         elif args.command == "plugin":
             print(json.dumps(await manage_plugin(engine, args), default=str, indent=2))
         elif args.command == "pause-goal":

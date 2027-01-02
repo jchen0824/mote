@@ -5,7 +5,7 @@ from typing import get_args, get_type_hints
 
 import pytest
 
-from personal_agent import connectors, control, models, store
+from personal_agent import connectors, control, models, plugins, store
 
 TABLES = {
     models.Job: store.jobs,
@@ -18,6 +18,7 @@ TABLES = {
     models.Effect: control.effects,
     models.ActionAttempt: control.attempts,
     models.Connector: connectors.connectors,
+    models.SkillVersion: plugins.skills,
 }
 
 
